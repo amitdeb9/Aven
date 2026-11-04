@@ -3,6 +3,10 @@
 venv/
 env/
 ENV/
+lib/
+bin/
+include/
+pyvenv.cfg
 
 # Python
 __pycache__/
@@ -33,4 +37,9 @@ desktop.ini
 *.log
 .env
 .env.local
+
+# Jarvis runtime
+tasks.json
+memory/
+/tmp/
 
