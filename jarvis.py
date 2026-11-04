@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
 ╔══════════════════════════════════════════════════════════════╗
-║          JARVIS MAC PRO v4.0 — Human AI Edition             ║
-║  Gemini Intent Parsing | Screen Reader | URL-Scheme Msgs    ║
-║  Real Human Conversation | 100% Accurate Messaging          ║
+║       JARVIS MAC PRO v5.0 — OpenClaw Voice Agent            ║
+║  Computer Use | Shell Exec | File Ops | Web Agent           ║
+║  Task Automation | Heartbeat Scheduler | Full Voice Control  ║
 ╚══════════════════════════════════════════════════════════════╝
 """
 
@@ -109,6 +109,45 @@ if _MISSING:
         sys.exit(1)
     print()
 
+# ══════════════════════════════════════════════════════════════
+#                   v5.0 AGENT IMPORTS
+# ══════════════════════════════════════════════════════════════
+
+try:
+    from agents.computer_use import ComputerUseAgent, TaskResult as CUATaskResult
+except ImportError:
+    ComputerUseAgent = None
+    CUATaskResult = None
+
+try:
+    from agents.shell_executor import ShellExecutor, CommandSafety
+except ImportError:
+    ShellExecutor = None
+    CommandSafety = None
+
+try:
+    from agents.file_manager import FileManager
+except ImportError:
+    FileManager = None
+
+try:
+    from agents.web_agent import WebAgent
+except ImportError:
+    WebAgent = None
+
+try:
+    from automation.scheduler import HeartbeatScheduler, TaskStore, ScheduledTask
+except ImportError:
+    HeartbeatScheduler = None
+    TaskStore = None
+    ScheduledTask = None
+
+try:
+    from menubar import JarvisMenuBar, RUMPS_AVAILABLE
+except ImportError:
+    JarvisMenuBar = None
+    RUMPS_AVAILABLE = False
+
 
 # ══════════════════════════════════════════════════════════════
 #                        CONFIGURATION
@@ -118,10 +157,8 @@ class Config:
     # Wake words
     WAKE_PHRASE = "jarvis"
     WAKE_ALTERNATIVES = [
-        "jarvish", "jarves", "jarv", "job is", "job ish",
-        "jarbee", "jarbi", "jalbi", "jalbis", "jarbis", "charbis",
-        "service", "sarvis", "charvis", "charvies", "javis", "zarvis",
-        "tarvis", "jervis", "harvey", "jarvice",
+        "jarvish", "jarves", "jarv", "jarbis", "javis",
+        "jervis", "harvey", "jarvice", "service",
     ]
 
     # API
@@ -137,18 +174,18 @@ class Config:
     # Voice
     VOICE_NAME = os.getenv("VOICE_NAME", "Alex")
     VOICE_RATE = int(os.getenv("VOICE_SPEED", "190"))
-    STT_MODEL  = os.getenv("STT_MODEL", "small")
+    STT_MODEL  = os.getenv("STT_MODEL", "medium")   # medium for better accuracy
 
     # Audio
     SAMPLE_RATE    = 16000
     CHUNK_SIZE     = 1024
     CHANNELS       = 1
-    SILENCE_THRESHOLD  = int(os.getenv("SILENCE_THRESHOLD", "180"))
-    MAX_SILENCE_CHUNKS = 25
-    MIN_SPEECH_CHUNKS  = 3
+    SILENCE_THRESHOLD  = int(os.getenv("SILENCE_THRESHOLD", "200"))
+    MAX_SILENCE_CHUNKS = 30     # more patience for natural pauses
+    MIN_SPEECH_CHUNKS  = 4      # need slightly more speech to trigger
     NOISE_FLOOR_ALPHA  = float(os.getenv("NOISE_FLOOR_ALPHA", "0.95"))
-    NOISE_MARGIN       = float(os.getenv("NOISE_MARGIN", "1.5"))
-    MIN_UTTERANCE_SECONDS = float(os.getenv("MIN_UTTERANCE_SECONDS", "0.3"))
+    NOISE_MARGIN       = float(os.getenv("NOISE_MARGIN", "1.8"))
+    MIN_UTTERANCE_SECONDS = float(os.getenv("MIN_UTTERANCE_SECONDS", "0.4"))
 
     # Session
     SESSION_TIMEOUT       = 20    # seconds of silence → back to idle
@@ -213,54 +250,28 @@ logger = _setup_logging()
 
 
 # ══════════════════════════════════════════════════════════════
-#                   BANGLISH NORMALIZER
+#                   CONFIRMATION HELPERS
 # ══════════════════════════════════════════════════════════════
 
-class BanglishNormalizer:
-    _PATTERNS = [
-        (r'\b(?:volume|sound)\s+(?:baro|bara)\b',        "volume up"),
-        (r'\b(?:volume|sound)\s+(?:kora|koro|kam)\b',    "volume down"),
-        (r'\bmute\s+kor\b',   "volume mute"),
-        (r'\bunmute\s+kor\b', "volume unmute"),
-        (r'\b(?:brightness|alo)\s+(?:baro|bara)\b',      "brightness up"),
-        (r'\b(?:brightness|alo)\s+(?:kora|koro|kam)\b',  "brightness down"),
-        (r'\bgaan\s+(?:chal|bajao|de|lagao)\b', "play music"),
-        (r'\bgaan\s+(?:thamo|bondho)\b',         "stop music"),
-        (r'\b(?:laptop|pc)\s+ghuma\b', "sleep"),
-        (r'\bghuma\s+dao\b',            "sleep"),
-        (r'\block\s+kor\b',             "lock screen"),
-        (r'\b(?:bondo|band)\s+kor\b',   "quit"),
-        (r'\btime\s+bol\b',             "time"),
-        (r'\bscreen\s+(?:dekh|dekhao|ki\s+ache)\b', "read screen"),
-        (r'\bki\s+hocche\s+screen\s+e\b',              "read screen"),
-    ]
-    RULES = [(re.compile(p, re.IGNORECASE), r) for p, r in _PATTERNS]
+class ConfirmHelper:
+    """Simple yes/no detection for voice confirmations."""
 
     CONFIRM_YES = frozenset([
         "yes", "yeah", "yep", "sure", "ok", "okay", "confirm", "send", "go",
-        "ha", "haa", "hyan", "ji", "thik", "dao", "pathao", "bol", "kar",
-        "koro", "deo", "absolutely", "definitely", "correct", "right",
+        "absolutely", "definitely", "correct", "right", "do it", "go ahead",
     ])
     CONFIRM_NO = frozenset([
-        "no", "nope", "cancel", "stop", "don't", "dont",
-        "na", "nah", "naa", "bondho", "thak", "lagbe na", "cancel koro",
+        "no", "nope", "cancel", "stop", "don't", "dont", "never", "negative",
     ])
-
-    @classmethod
-    def normalize(cls, text: str) -> str:
-        result = text.lower().strip()
-        for pattern, replacement in cls.RULES:
-            result = pattern.sub(replacement, result).strip()
-        return re.sub(r'\s+', ' ', result).strip()
 
     @classmethod
     def is_yes(cls, text: str) -> bool:
-        t = text.lower()
+        t = text.lower().strip()
         return any(w in t for w in cls.CONFIRM_YES)
 
     @classmethod
     def is_no(cls, text: str) -> bool:
-        t = text.lower()
+        t = text.lower().strip()
         return any(w in t for w in cls.CONFIRM_NO)
 
 
@@ -544,11 +555,16 @@ class ScreenReader:
 class Intent:
     action: str          # message | reply | open_app | open_url | music | volume |
                          # brightness | sleep | lock | quit | time | screen | chat | dnd
+                         # computer_use | shell | file_op | web_browse | web_search |
+                         # schedule | reminder | cancel_task | list_tasks | workflow
     platform: str = ""   # whatsapp | telegram | discord | imessage
     contact: str  = ""
     message_body: str = ""
     app_name: str = ""
     query: str    = ""
+    file_path: str = ""
+    file_content: str = ""
+    sub_action: str = ""    # e.g., create|read|delete for file_op
     raw: str      = ""
 
 class IntentParser:
@@ -559,35 +575,33 @@ class IntentParser:
     """
 
     _SYSTEM = (
-        "You are an intent parser for a voice assistant. "
+        "You are an intent parser for a voice-controlled computer use agent (like OpenClaw). "
         "Parse the user's command and return ONLY a valid JSON object. "
         "No explanation, no markdown, no backticks — just raw JSON.\n\n"
         "JSON fields:\n"
         "  action       : one of [message, reply, open_app, open_url, music, volume_up, "
         "volume_down, volume_mute, volume_unmute, brightness_up, brightness_down, "
-        "sleep, lock, quit, time, screen, dnd, chat]\n"
+        "sleep, lock, quit, time, screen, dnd, chat, "
+        "computer_use, shell, file_op, web_browse, web_search, "
+        "schedule, reminder, cancel_task, list_tasks, workflow]\n"
         "  platform     : whatsapp | telegram | discord | imessage | '' (empty if not mentioned)\n"
         "  contact      : contact name (string) or ''\n"
         "  message_body : message text or '' (empty means ask user)\n"
         "  app_name     : app to open or ''\n"
-        "  query        : the question/text if action is chat or music\n\n"
-        "Banglish mappings to know:\n"
-        "  'ke bol/bolo/pathao/message dao' → message someone\n"
-        "  'whatsapp e/discord e/telegram e' → platform\n"
-        "  'ghuma/sleep dao' → sleep\n"
-        "  'lock kor' → lock\n"
-        "  'gaan bajao/play koro' → music\n"
-        "  'screen dekh/ki ache screen e' → screen\n"
-        "  'chup/bondho/thamo' → dnd\n\n"
+        "  query        : the question/text if action is chat, music, shell, web_search, computer_use, etc.\n"
+        "  file_path    : file path for file_op or ''\n"
+        "  file_content : content for file creation or ''\n"
+        "  sub_action   : for file_op: create|read|delete|move|copy|list|search|info  "
+        "for web_browse: navigate|back|forward|refresh|new_tab|close_tab|summarize\n\n"
         "Examples:\n"
-        "  'message rafi on whatsapp say hi bro' → {\"action\":\"message\",\"platform\":\"whatsapp\",\"contact\":\"rafi\",\"message_body\":\"hi bro\",\"app_name\":\"\",\"query\":\"\"}\n"
-        "  'telegram a nilu ke bol ki korcho' → {\"action\":\"message\",\"platform\":\"telegram\",\"contact\":\"nilu\",\"message_body\":\"ki korcho\",\"app_name\":\"\",\"query\":\"\"}\n"
-        "  'discord e siam ke message koro hello there' → {\"action\":\"message\",\"platform\":\"discord\",\"contact\":\"siam\",\"message_body\":\"hello there\",\"app_name\":\"\",\"query\":\"\"}\n"
-        "  'open youtube' → {\"action\":\"open_url\",\"platform\":\"\",\"contact\":\"\",\"message_body\":\"\",\"app_name\":\"youtube\",\"query\":\"\"}\n"
-        "  'play shape of you' → {\"action\":\"music\",\"platform\":\"\",\"contact\":\"\",\"message_body\":\"\",\"app_name\":\"\",\"query\":\"shape of you\"}\n"
-        "  'what is machine learning' → {\"action\":\"chat\",\"platform\":\"\",\"contact\":\"\",\"message_body\":\"\",\"app_name\":\"\",\"query\":\"what is machine learning\"}\n"
-        "  'volume up' → {\"action\":\"volume_up\",\"platform\":\"\",\"contact\":\"\",\"message_body\":\"\",\"app_name\":\"\",\"query\":\"\"}\n"
-        "  'reply yes' → {\"action\":\"reply\",\"platform\":\"\",\"contact\":\"\",\"message_body\":\"yes\",\"app_name\":\"\",\"query\":\"\"}\n"
+        "  'message rafi on whatsapp say hi bro' → {\"action\":\"message\",\"platform\":\"whatsapp\",\"contact\":\"rafi\",\"message_body\":\"hi bro\",\"app_name\":\"\",\"query\":\"\",\"file_path\":\"\",\"file_content\":\"\",\"sub_action\":\"\"}\n"
+        "  'run git status' → {\"action\":\"shell\",\"platform\":\"\",\"contact\":\"\",\"message_body\":\"\",\"app_name\":\"\",\"query\":\"git status\",\"file_path\":\"\",\"file_content\":\"\",\"sub_action\":\"\"}\n"
+        "  'click the blue submit button' → {\"action\":\"computer_use\",\"platform\":\"\",\"contact\":\"\",\"message_body\":\"\",\"app_name\":\"\",\"query\":\"click the blue submit button\",\"file_path\":\"\",\"file_content\":\"\",\"sub_action\":\"\"}\n"
+        "  'create a file called hello.py with print hello world' → {\"action\":\"file_op\",\"platform\":\"\",\"contact\":\"\",\"message_body\":\"\",\"app_name\":\"\",\"query\":\"\",\"file_path\":\"hello.py\",\"file_content\":\"print('hello world')\",\"sub_action\":\"create\"}\n"
+        "  'search google for latest AI papers' → {\"action\":\"web_search\",\"platform\":\"\",\"contact\":\"\",\"message_body\":\"\",\"app_name\":\"\",\"query\":\"latest AI papers\",\"file_path\":\"\",\"file_content\":\"\",\"sub_action\":\"\"}\n"
+        "  'go to youtube' → {\"action\":\"web_browse\",\"platform\":\"\",\"contact\":\"\",\"message_body\":\"\",\"app_name\":\"youtube\",\"query\":\"\",\"file_path\":\"\",\"file_content\":\"\",\"sub_action\":\"navigate\"}\n"
+        "  'remind me in 30 minutes to stretch' → {\"action\":\"reminder\",\"platform\":\"\",\"contact\":\"\",\"message_body\":\"stretch\",\"app_name\":\"\",\"query\":\"30\",\"file_path\":\"\",\"file_content\":\"\",\"sub_action\":\"\"}\n"
+        "  'open chrome then navigate to gmail and check unread emails' → {\"action\":\"computer_use\",\"platform\":\"\",\"contact\":\"\",\"message_body\":\"\",\"app_name\":\"\",\"query\":\"open chrome, navigate to gmail, and check unread emails\",\"file_path\":\"\",\"file_content\":\"\",\"sub_action\":\"\"}\n"
     )
 
     def __init__(self, api_key: str):
@@ -613,7 +627,7 @@ class IntentParser:
             logger.error(f"Intent parser init: {e}")
 
     def parse(self, text: str) -> Intent:
-        text = BanglishNormalizer.normalize(text)
+        text = text.lower().strip()
 
         # Try Gemini first
         if self._model:
@@ -630,9 +644,12 @@ class IntentParser:
                     message_body = data.get("message_body", ""),
                     app_name     = data.get("app_name", ""),
                     query        = data.get("query", text),
+                    file_path    = data.get("file_path", ""),
+                    file_content = data.get("file_content", ""),
+                    sub_action   = data.get("sub_action", ""),
                     raw          = text,
                 )
-                logger.info(f"🧠 Intent: {intent.action} | plat={intent.platform} | contact={intent.contact} | msg={intent.message_body[:30]}")
+                logger.info(f"🧠 Intent: {intent.action} | sub={intent.sub_action} | query={intent.query[:40]}")
                 return intent
             except Exception as e:
                 logger.warning(f"Intent parse fallback ({e})")
@@ -643,11 +660,11 @@ class IntentParser:
     def _rule_based(self, text: str) -> Intent:
         t = text.lower()
 
-        if any(w in t for w in ("reply", "respond", "uttor")):
-            msg = re.sub(r'\b(?:reply|respond|uttor)\b', '', t).strip()
+        if any(w in t for w in ("reply", "respond")):
+            msg = re.sub(r'\b(?:reply|respond)\b', '', t).strip()
             return Intent(action="reply", message_body=msg, raw=text)
 
-        if any(w in t for w in ("message", "msg", "send", "pathao", "bol", "bolo")):
+        if any(w in t for w in ("message", "msg", "send")):
             plat = ""
             for p in ("whatsapp", "telegram", "discord", "imessage"):
                 if p in t:
@@ -655,10 +672,10 @@ class IntentParser:
                     break
             return Intent(action="message", platform=plat, raw=text)
 
-        if "screen" in t or "dekh" in t:
+        if "screen" in t:
             return Intent(action="screen", raw=text)
 
-        if "sleep" in t or "ghuma" in t:
+        if "sleep" in t:
             return Intent(action="sleep", raw=text)
 
         if "lock" in t:
@@ -676,8 +693,8 @@ class IntentParser:
             if "up" in t or "baro" in t:  return Intent(action="brightness_up", raw=text)
             if "down" in t or "kam" in t: return Intent(action="brightness_down", raw=text)
 
-        if "play" in t or "gaan" in t:
-            song = re.sub(r'\b(?:play|gaan|music|song)\b', '', t).strip()
+        if any(w in t for w in ("play",)):
+            song = re.sub(r'\b(?:play|music|song)\b', '', t).strip()
             return Intent(action="music", query=song, raw=text)
 
         if any(w in t for w in ("youtube", "instagram", "facebook", "chrome", "google")):
@@ -686,8 +703,49 @@ class IntentParser:
         if "quit" in t or "close jarvis" in t:
             return Intent(action="quit", raw=text)
 
-        if any(w in t for w in ("chup", "bondho", "stop notifications", "be quiet")):
+        if any(w in t for w in ("stop notifications", "be quiet", "do not disturb")):
             return Intent(action="dnd", raw=text)
+
+        # ── v5.0 New Actions (rule-based fallback) ────────────
+        if any(w in t for w in ("click", "click on", "press the", "tap the", "scroll to", "drag")):
+            return Intent(action="computer_use", query=text, raw=text)
+
+        if any(w in t for w in ("run ", "execute ", "terminal ", "command ")):
+            cmd = re.sub(r'^(?:run|execute|terminal|command)\s+', '', t).strip()
+            return Intent(action="shell", query=cmd, raw=text)
+
+        if any(w in t for w in ("create file", "make file", "new file", "write file")):
+            return Intent(action="file_op", sub_action="create", query=text, raw=text)
+        if any(w in t for w in ("read file", "open file", "show file", "cat ")):
+            return Intent(action="file_op", sub_action="read", query=text, raw=text)
+        if any(w in t for w in ("delete file", "remove file")):
+            return Intent(action="file_op", sub_action="delete", query=text, raw=text)
+        if any(w in t for w in ("list files", "show files", "show folder", "list dir")):
+            return Intent(action="file_op", sub_action="list", query=text, raw=text)
+        if any(w in t for w in ("find file", "search file", "search for file")):
+            return Intent(action="file_op", sub_action="search", query=text, raw=text)
+
+        if any(w in t for w in ("go to ", "navigate to ", "visit ")):
+            site = re.sub(r'^(?:go to|navigate to|visit)\s+', '', t).strip()
+            return Intent(action="web_browse", query=site, sub_action="navigate", raw=text)
+        if any(w in t for w in ("search for ", "google ", "look up ")):
+            q = re.sub(r'^(?:search for|google|look up)\s+', '', t).strip()
+            return Intent(action="web_search", query=q, raw=text)
+        if t in ("go back", "back", "previous page"):
+            return Intent(action="web_browse", sub_action="back", raw=text)
+        if t in ("refresh", "reload"):
+            return Intent(action="web_browse", sub_action="refresh", raw=text)
+        if any(w in t for w in ("summarize page", "summarize this", "read this page")):
+            return Intent(action="web_browse", sub_action="summarize", raw=text)
+
+        if any(w in t for w in ("remind me", "reminder", "set reminder")):
+            return Intent(action="reminder", query=text, raw=text)
+        if any(w in t for w in ("schedule ", "every morning", "every day", "every hour", "recurring")):
+            return Intent(action="schedule", query=text, raw=text)
+        if any(w in t for w in ("cancel task", "remove task", "stop task")):
+            return Intent(action="cancel_task", query=text, raw=text)
+        if any(w in t for w in ("list task", "show task", "what tasks", "scheduled tasks")):
+            return Intent(action="list_tasks", raw=text)
 
         return Intent(action="chat", query=text, raw=text)
 
@@ -1044,15 +1102,32 @@ class VoiceEngine:
     def transcribe(self, audio_bytes: bytes) -> str:
         try:
             audio_np = np.frombuffer(audio_bytes, dtype=np.int16).astype(np.float32) / 32768.0
-            segments, _ = self.whisper.transcribe(
-                audio_np, task="transcribe", language="en",
-                beam_size=5, best_of=3, vad_filter=True,
-                condition_on_previous_text=False, no_speech_threshold=0.4,
+            segments, info = self.whisper.transcribe(
+                audio_np,
+                task="transcribe",
+                language="en",
+                beam_size=5,
+                best_of=5,
+                vad_filter=True,
+                vad_parameters=dict(
+                    min_silence_duration_ms=300,
+                    speech_pad_ms=200,
+                    threshold=0.35,
+                ),
+                condition_on_previous_text=False,
+                no_speech_threshold=0.5,
+                log_prob_threshold=-0.8,
+                initial_prompt="Jarvis, computer, open, click, run, file, search, volume, brightness, message, screen",
             )
             text = " ".join(s.text for s in segments).strip().lower()
             if text:
                 text = self._fix_common_errors(text)
-            return text if len(text) > 2 else ""
+            # Filter out hallucinations (very short or repetitive)
+            if len(text) <= 2:
+                return ""
+            if text in ("you", "the", "a", "i", "so", "and", "but", "it", "um", "uh"):
+                return ""
+            return text
         except Exception as e:
             logger.error(f"Transcribe error: {e}")
             return ""
@@ -1060,16 +1135,15 @@ class VoiceEngine:
     @staticmethod
     def _fix_common_errors(text: str) -> str:
         fixes = [
-            (r'\b(?:job is|job ish|jar wish|jar vis|jarbee|jarbi|jalbi|service|sarvis|zarvis|tarvis|jervis)\b', 'jarvis'),
+            (r'\b(?:jar wish|jar vis)\\b', 'jarvis'),
             (r'\bupen\b', 'open'),
             (r'\byou\s*(?:two|too|tube)\b', 'youtube'),
             (r'\bin\s*the\s*gram\b|\binstant\s*gram\b', 'instagram'),
             (r'\bworship\b', 'whatsapp'),
-            (r'\btelecom\b|\bintel\s*gam\b', 'telegram'),
+            (r'\btelecom\b', 'telegram'),
             (r'\bgoogle\s+chrome\b', 'chrome'),
             (r'\bvolumn\b|\bvolumne\b', 'volume'),
             (r'\bbrighteners\b', 'brightness'),
-            (r'\bguma\b|\bghuma\b', 'sleep'),
         ]
         for pat, rep in fixes:
             text = re.sub(pat, rep, text, flags=re.IGNORECASE)
@@ -1529,7 +1603,7 @@ class JarvisGUI:
         if not tk:
             raise RuntimeError("tkinter not available")
         self.root = tk.Tk()
-        self.root.title("JARVIS v4.0 — Human AI")
+        self.root.title("JARVIS v5.0 — OpenClaw Voice Agent")
         self.root.geometry("460x700")
         self.root.configure(bg="#000000")
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -1612,6 +1686,12 @@ class CommandProcessor:
         intent_parser: IntentParser,
         message_monitor: MessageMonitor = None,
         proactive: ProactiveAssistant = None,
+        # v5.0 agents
+        computer_use: 'ComputerUseAgent' = None,
+        shell_executor: 'ShellExecutor' = None,
+        file_manager: 'FileManager' = None,
+        web_agent: 'WebAgent' = None,
+        scheduler: 'HeartbeatScheduler' = None,
     ):
         self.contacts        = contacts
         self.ai              = ai
@@ -1626,6 +1706,12 @@ class CommandProcessor:
         self.music           = MusicPlayer()
         self.messenger       = SmartMessenger()
         self.confirm_queue   = queue.Queue()
+        # v5.0 agents
+        self.cua             = computer_use
+        self.shell           = shell_executor
+        self.files           = file_manager
+        self.web             = web_agent
+        self.scheduler       = scheduler
 
     def on_confirmation_audio(self, audio: bytes):
         self.confirm_queue.put(audio)
@@ -1648,8 +1734,8 @@ class CommandProcessor:
         for i in range(retries):
             self.voice.speak_sync(question)
             text = self._listen_confirm()
-            if BanglishNormalizer.is_yes(text): return True
-            if BanglishNormalizer.is_no(text):  return False
+            if ConfirmHelper.is_yes(text): return True
+            if ConfirmHelper.is_no(text):  return False
             if i < retries - 1:
                 self.voice.speak("Please say yes or no, Boss." if text else "I didn't hear you, Boss.")
         return False
@@ -1660,7 +1746,7 @@ class CommandProcessor:
         if not raw_text:
             return
 
-        cmd = BanglishNormalizer.normalize(raw_text)
+        cmd = raw_text.lower().strip()
         # Strip wake word echoes
         cmd = re.sub(r'^(?:yes sir|i am here|ok boss|hello boss)\b[\s,.:]*', '', cmd).strip()
         if not cmd:
@@ -1722,6 +1808,25 @@ class CommandProcessor:
                 self.voice.speak("Got it, Boss. Quiet for 5 minutes.")
             else:
                 self.voice.speak("Okay Boss.")
+        # ── v5.0 Actions ─────────────────────────────────────
+        elif a == "computer_use":
+            self._handle_computer_use(intent)
+        elif a == "shell":
+            self._handle_shell(intent)
+        elif a == "file_op":
+            self._handle_file_op(intent)
+        elif a == "web_browse":
+            self._handle_web_browse(intent)
+        elif a == "web_search":
+            self._handle_web_search(intent)
+        elif a == "reminder":
+            self._handle_reminder(intent)
+        elif a == "schedule":
+            self._handle_schedule(intent)
+        elif a == "cancel_task":
+            self._handle_cancel_task(intent)
+        elif a == "list_tasks":
+            self._handle_list_tasks()
         else:
             self._handle_chat(raw, intent)
 
@@ -1766,7 +1871,7 @@ class CommandProcessor:
             f"Sending '{body}' to {contact} on {platform}. Shall I send it, Boss?"
         )
         confirmed = self._listen_confirm()
-        if not BanglishNormalizer.is_yes(confirmed):
+        if not ConfirmHelper.is_yes(confirmed):
             self.voice.speak("Message cancelled, Boss.")
             return
 
@@ -1812,7 +1917,7 @@ class CommandProcessor:
                 return
 
         self.voice.speak_sync(f"Sending '{body}' to {sender} on {platform}. Confirm?")
-        if not BanglishNormalizer.is_yes(self._listen_confirm()):
+        if not ConfirmHelper.is_yes(self._listen_confirm()):
             self.voice.speak("Cancelled, Boss.")
             return
 
@@ -1920,6 +2025,345 @@ class CommandProcessor:
         self.voice.speak(response)
         self.gui.set_status("IDLE", "#00FFFF")
 
+    # ══════════════════════════════════════════════════════════
+    #           v5.0 HANDLERS — Computer Use / Shell / Files / Web / Tasks
+    # ══════════════════════════════════════════════════════════
+
+    # ── Computer Use (Vision → Click/Type/Scroll) ─────────────
+
+    def _handle_computer_use(self, intent: Intent):
+        if not self.cua:
+            self.voice.speak("Computer use agent isn't available, Boss.")
+            return
+
+        goal = intent.query.strip()
+        if not goal:
+            self.voice.speak("What should I do on screen, Boss?")
+            return
+
+        self.gui.set_status("COMPUTER USE", "#FF6600")
+        self.gui.log_message(f"🖥️ CUA: {goal}", "SYS")
+        self.voice.speak(f"On it, Boss. {goal}")
+
+        def on_step(step, desc):
+            self.gui.log_message(f"  Step {step}: {desc}", "SYS")
+            self.gui.set_status(f"CUA STEP {step}", "#FF6600")
+
+        def run_cua():
+            result = self.cua.execute_task(goal, on_step=on_step)
+            if result.success:
+                msg = f"Done, Boss. {result.description}"
+            else:
+                msg = f"Couldn't finish that, Boss. {result.description}"
+            self.gui.log_message(msg, "JARVIS")
+            self.voice.speak(msg)
+            self.gui.set_status("IDLE", "#00FFFF")
+
+        threading.Thread(target=run_cua, daemon=True).start()
+
+    # ── Shell Command Executor ────────────────────────────────
+
+    def _handle_shell(self, intent: Intent):
+        if not self.shell:
+            self.voice.speak("Shell executor isn't available, Boss.")
+            return
+
+        cmd = intent.query.strip()
+        if not cmd:
+            self.voice.speak("What command should I run, Boss?")
+            return
+
+        # Check if it's natural language or a direct command
+        if not any(cmd.startswith(c) for c in ("ls", "cd", "cat", "grep", "find", "git",
+                    "pip", "npm", "brew", "python", "node", "echo", "mkdir", "touch",
+                    "rm", "mv", "cp", "curl", "wget", "chmod", "open", "kill", "ps",
+                    "top", "df", "du", "head", "tail", "wc", "which", "man", "sudo")):
+            # Might be natural language — try to convert
+            parsed = self.shell.parse_natural_command(cmd)
+            if parsed:
+                self.voice.speak_sync(f"I'll run: {parsed}. Okay, Boss?")
+                if not ConfirmHelper.is_yes(self._listen_confirm()):
+                    self.voice.speak("Cancelled, Boss.")
+                    return
+                cmd = parsed
+
+        # Safety check
+        if CommandSafety:
+            risk = CommandSafety.classify(cmd)
+            risk_desc = CommandSafety.get_risk_description(cmd, risk)
+
+            if risk == "red":
+                self.gui.log_message(f"⚠️ DANGEROUS: {cmd}", "SYS")
+                if not self._ask_confirm(f"Boss, this is a high-risk command: {cmd}. Are you sure?"):
+                    self.voice.speak("Command cancelled, Boss.")
+                    return
+            elif risk == "yellow":
+                if not self._ask_confirm(f"Running {cmd}. Confirm, Boss?"):
+                    self.voice.speak("Cancelled, Boss.")
+                    return
+            else:
+                self.voice.speak(f"Running it, Boss.")
+
+        self.gui.set_status("RUNNING CMD", "#FF9900")
+        self.gui.log_message(f"$ {cmd}", "USER")
+
+        result = self.shell.execute(cmd)
+        summary = self.shell.summarize_output(result)
+
+        self.gui.log_message(f"→ {summary}", "JARVIS")
+        self.voice.speak(summary)
+        self.gui.set_status("IDLE", "#00FFFF")
+
+    # ── File Operations ───────────────────────────────────────
+
+    def _handle_file_op(self, intent: Intent):
+        if not self.files:
+            self.voice.speak("File manager isn't available, Boss.")
+            return
+
+        sub = intent.sub_action.lower().strip()
+        path = intent.file_path.strip()
+        content = intent.file_content.strip()
+        query = intent.query.strip()
+
+        if sub == "create":
+            if not path:
+                self.voice.speak("What should I name the file, Boss?")
+                return
+            if content:
+                result = self.files.create_file(path, content)
+            else:
+                result = self.files.generate_content(query or "empty file", path)
+            self.voice.speak(self.files.summarize_for_voice(result))
+
+        elif sub == "read":
+            target = path or query
+            if not target:
+                self.voice.speak("Which file should I read, Boss?")
+                return
+            result = self.files.read_file(target)
+            summary = self.files.summarize_for_voice(result)
+            self.gui.log_message(summary, "JARVIS")
+            self.voice.speak(summary)
+
+        elif sub == "delete":
+            target = path or query
+            if not target:
+                self.voice.speak("Which file should I delete, Boss?")
+                return
+            if self._ask_confirm(f"Delete {target}, Boss? This can't be undone."):
+                result = self.files.delete_file(target)
+                self.voice.speak(self.files.summarize_for_voice(result))
+            else:
+                self.voice.speak("Delete cancelled, Boss.")
+
+        elif sub == "list":
+            target = path or query or "."
+            result = self.files.list_dir(target)
+            self.gui.log_message(result.content if result.content else result.message, "JARVIS")
+            self.voice.speak(result.message)
+
+        elif sub == "search":
+            pattern = query or path
+            if not pattern:
+                self.voice.speak("What should I search for, Boss?")
+                return
+            result = self.files.search_files(pattern)
+            self.gui.log_message(result.content if result.content else result.message, "JARVIS")
+            self.voice.speak(result.message)
+
+        elif sub == "info":
+            target = path or query
+            if target:
+                result = self.files.file_info(target)
+                self.gui.log_message(result.message, "JARVIS")
+                self.voice.speak(result.message)
+
+        elif sub in ("move", "copy"):
+            self.voice.speak(f"I need source and destination for {sub}, Boss.")
+
+        else:
+            # Try to figure it out from query
+            self.voice.speak(f"What file operation, Boss? I can create, read, delete, list, or search files.")
+
+        self.gui.set_status("IDLE", "#00FFFF")
+
+    # ── Web Browsing ──────────────────────────────────────────
+
+    def _handle_web_browse(self, intent: Intent):
+        if not self.web:
+            self.voice.speak("Web agent isn't available, Boss.")
+            return
+
+        sub = intent.sub_action.lower().strip()
+        target = intent.query.strip() or intent.app_name.strip()
+
+        if sub == "navigate" or (not sub and target):
+            success = self.web.open_site(target)
+            if success:
+                self.voice.speak(f"Opening {target}, Boss.")
+            else:
+                self.voice.speak(f"Couldn't open {target}, Boss.")
+
+        elif sub == "back":
+            self.web.go_back()
+            self.voice.speak("Going back, Boss.")
+
+        elif sub == "forward":
+            self.web.go_forward()
+            self.voice.speak("Going forward, Boss.")
+
+        elif sub == "refresh":
+            self.web.refresh()
+            self.voice.speak("Refreshing, Boss.")
+
+        elif sub == "new_tab":
+            self.web.new_tab(target)
+            self.voice.speak("New tab opened, Boss.")
+
+        elif sub == "close_tab":
+            self.web.close_tab()
+            self.voice.speak("Tab closed, Boss.")
+
+        elif sub == "summarize":
+            self.gui.set_status("READING PAGE", "#9900FF")
+            self.voice.speak("Let me read this page, Boss.")
+            summary = self.web.summarize_page()
+            self.gui.log_message(summary, "JARVIS")
+            self.voice.speak(summary)
+
+        else:
+            # Try parsing from query
+            action = self.web.parse_web_command(target or intent.raw)
+            if action:
+                result = self.web.execute_action(action)
+                self.voice.speak(result)
+            else:
+                self.voice.speak("What should I do in the browser, Boss?")
+
+        self.gui.set_status("IDLE", "#00FFFF")
+
+    def _handle_web_search(self, intent: Intent):
+        if not self.web:
+            self.voice.speak("Web agent isn't available, Boss.")
+            return
+
+        query = intent.query.strip()
+        if not query:
+            self.voice.speak("What should I search for, Boss?")
+            return
+
+        self.web.search_web(query)
+        self.voice.speak(f"Searching for {query}, Boss.")
+        self.gui.set_status("IDLE", "#00FFFF")
+
+    # ── Reminders & Scheduling ────────────────────────────────
+
+    def _handle_reminder(self, intent: Intent):
+        if not self.scheduler:
+            self.voice.speak("Task scheduler isn't available, Boss.")
+            return
+
+        message = intent.message_body.strip() or intent.query.strip()
+        if not message:
+            self.voice.speak("What should I remind you about, Boss?")
+            return
+
+        # Try to extract time from the query
+        minutes = 5  # default
+        time_match = re.search(r'(\d+)\s*(?:minute|min|m\b)', message, re.IGNORECASE)
+        hour_match = re.search(r'(\d+)\s*(?:hour|hr|h\b)', message, re.IGNORECASE)
+        at_match = re.search(r'at\s+(\d{1,2}(?::\d{2})?)\s*(?:am|pm)?', message, re.IGNORECASE)
+
+        if time_match:
+            minutes = int(time_match.group(1))
+        elif hour_match:
+            minutes = int(hour_match.group(1)) * 60
+        elif at_match:
+            task = self.scheduler.create_reminder(message, at_time=at_match.group(1))
+            target_time = datetime.fromtimestamp(task.next_run).strftime("%I:%M %p")
+            self.voice.speak(f"Got it, Boss. I'll remind you at {target_time}.")
+            self.gui.log_message(f"⏰ Reminder set: {message} at {target_time}", "SYS")
+            return
+
+        # Clean the message (remove time references)
+        clean_msg = re.sub(r'(?:remind me |in )?\d+\s*(?:minute|min|hour|hr|m|h)\w*\s*(?:to |about )?', '', message, flags=re.IGNORECASE).strip()
+        clean_msg = clean_msg or message
+
+        task = self.scheduler.create_reminder(clean_msg, minutes=minutes)
+        self.voice.speak(f"Got it, Boss. Reminder set for {minutes} minutes: {clean_msg}")
+        self.gui.log_message(f"⏰ Reminder: '{clean_msg}' in {minutes}m", "SYS")
+
+    def _handle_schedule(self, intent: Intent):
+        if not self.scheduler:
+            self.voice.speak("Task scheduler isn't available, Boss.")
+            return
+
+        query = intent.query.strip()
+        if not query:
+            self.voice.speak("What should I schedule, Boss?")
+            return
+
+        # Try to extract interval
+        interval = 60  # default: hourly
+        if "every morning" in query or "every day" in query or "daily" in query:
+            cron = "0 9 * * *"  # 9 AM daily
+            task = self.scheduler.create_recurring(
+                name=query, action_type="reminder",
+                action_data={"message": query}, cron=cron
+            )
+            self.voice.speak(f"Scheduled daily at 9 AM, Boss: {query}")
+        elif "every hour" in query or "hourly" in query:
+            task = self.scheduler.create_recurring(
+                name=query, action_type="reminder",
+                action_data={"message": query}, interval_minutes=60
+            )
+            self.voice.speak(f"Scheduled every hour, Boss: {query}")
+        else:
+            min_match = re.search(r'every\s+(\d+)\s*(?:minute|min)', query, re.IGNORECASE)
+            if min_match:
+                mins = int(min_match.group(1))
+                task = self.scheduler.create_recurring(
+                    name=query, action_type="reminder",
+                    action_data={"message": query}, interval_minutes=mins
+                )
+                self.voice.speak(f"Scheduled every {mins} minutes, Boss.")
+            else:
+                task = self.scheduler.create_recurring(
+                    name=query, action_type="reminder",
+                    action_data={"message": query}, interval_minutes=60
+                )
+                self.voice.speak(f"Scheduled hourly, Boss: {query}")
+
+        self.gui.log_message(f"📅 Scheduled: {query}", "SYS")
+
+    def _handle_cancel_task(self, intent: Intent):
+        if not self.scheduler:
+            self.voice.speak("Task scheduler isn't available, Boss.")
+            return
+
+        query = intent.query.strip()
+        if self.scheduler.cancel_task(query):
+            self.voice.speak(f"Task cancelled, Boss.")
+        else:
+            self.voice.speak("Couldn't find that task, Boss.")
+
+    def _handle_list_tasks(self):
+        if not self.scheduler:
+            self.voice.speak("Task scheduler isn't available, Boss.")
+            return
+
+        tasks = self.scheduler.list_tasks()
+        if not tasks:
+            self.voice.speak("No scheduled tasks right now, Boss.")
+            return
+
+        count = len(tasks)
+        self.voice.speak(f"You have {count} scheduled task{'s' if count != 1 else ''}, Boss.")
+        for t in tasks[:5]:  # Read first 5
+            status = "active" if t["enabled"] else "paused"
+            self.gui.log_message(f"  📋 {t['name']} ({t['interval']}, {status}, next: {t['next_run']})", "SYS")
+
 
 # ══════════════════════════════════════════════════════════════
 #                   JARVIS CORE
@@ -1928,10 +2372,19 @@ class CommandProcessor:
 class Jarvis:
     def __init__(self):
         logger.info("=" * 70)
-        logger.info("JARVIS v4.0 — Human AI Edition — Starting")
+        logger.info("JARVIS v5.0 — OpenClaw Voice Agent — Starting")
         logger.info("=" * 70)
 
-        self.gui           = JarvisGUI()
+        # ── GUI: Menu Bar (preferred) or tkinter fallback ─────
+        if JarvisMenuBar and RUMPS_AVAILABLE:
+            self.gui = JarvisMenuBar()
+            self._use_menubar = True
+            logger.info("🍎 Using macOS menu bar mode")
+        else:
+            self.gui = JarvisGUI()
+            self._use_menubar = False
+            logger.info("🖼️  Using tkinter GUI (rumps not available)")
+
         self.contacts      = ContactManager()
         self.memory        = ConversationMemory()
         self.screen_reader = ScreenReader(Config.GEMINI_API_KEY)
@@ -1940,22 +2393,113 @@ class Jarvis:
         self.voice         = VoiceEngine()
         self.msg_ctx       = MessageContext()
         self.last_activity = time.time()
+        self._mic_on       = True
 
         self.monitor   = MessageMonitor(self.msg_ctx, self.voice)
         self.proactive = ProactiveAssistant(self.voice, lambda: self.last_activity)
+
+        # ── v5.0 Agents ──────────────────────────────────────
+        self.computer_use  = None
+        self.shell_exec    = None
+        self.file_mgr      = None
+        self.web_agent     = None
+        self.scheduler     = None
+
+        if ComputerUseAgent:
+            try:
+                self.computer_use = ComputerUseAgent(Config.GEMINI_API_KEY, Config.VISION_MODEL)
+                logger.info("🖥️  Computer Use Agent: ONLINE")
+            except Exception as e:
+                logger.warning(f"Computer Use Agent disabled: {e}")
+
+        if ShellExecutor:
+            try:
+                self.shell_exec = ShellExecutor(Config.GEMINI_API_KEY)
+                logger.info("🔧 Shell Executor: ONLINE")
+            except Exception as e:
+                logger.warning(f"Shell Executor disabled: {e}")
+
+        if FileManager:
+            try:
+                self.file_mgr = FileManager(Config.GEMINI_API_KEY)
+                logger.info("📁 File Manager: ONLINE")
+            except Exception as e:
+                logger.warning(f"File Manager disabled: {e}")
+
+        if WebAgent:
+            try:
+                self.web_agent = WebAgent(Config.GEMINI_API_KEY, self.computer_use)
+                logger.info("🌐 Web Agent: ONLINE")
+            except Exception as e:
+                logger.warning(f"Web Agent disabled: {e}")
+
+        if TaskStore and HeartbeatScheduler:
+            try:
+                task_store = TaskStore("tasks.json")
+                self.scheduler = HeartbeatScheduler(task_store)
+                self.scheduler.register_handler("reminder", self._on_reminder)
+                logger.info("⏰ Heartbeat Scheduler: ONLINE")
+            except Exception as e:
+                logger.warning(f"Scheduler disabled: {e}")
+
+        # ── Command Processor (with all agents) ──────────────
         self.processor = CommandProcessor(
             self.contacts, self.ai, self.voice, self.gui, self.msg_ctx,
             self.screen_reader, self.intent_parser,
             message_monitor=self.monitor,
             proactive=self.proactive,
+            computer_use=self.computer_use,
+            shell_executor=self.shell_exec,
+            file_manager=self.file_mgr,
+            web_agent=self.web_agent,
+            scheduler=self.scheduler,
         )
 
         self.main_queue   = queue.Queue()
         self.active_mode  = False
         self.active_since = 0.0
 
-        self.gui.log_message("Jarvis v4.0 — Human AI Edition Online", "JARVIS")
-        logger.info("✅ Initialization complete")
+        # ── Menu bar callbacks ────────────────────────────────
+        if self._use_menubar:
+            self.gui.set_mic_callback(self._on_mic_toggle)
+            self.gui.set_quit_callback(self._on_quit_from_menu)
+            # Update agent status in menu
+            for name, agent in [("computer_use", self.computer_use),
+                                ("shell", self.shell_exec),
+                                ("files", self.file_mgr),
+                                ("web", self.web_agent),
+                                ("scheduler", self.scheduler)]:
+                self.gui.set_agent_status(name, agent is not None)
+
+        agents_online = sum(1 for a in [self.computer_use, self.shell_exec,
+                                         self.file_mgr, self.web_agent, self.scheduler] if a)
+        self.gui.log_message(f"Jarvis v5.0 Online — {agents_online} agents active", "JARVIS")
+        logger.info(f"✅ Initialization complete — {agents_online}/5 agents online")
+
+    # ── Mic Toggle ────────────────────────────────────────────
+
+    def _on_mic_toggle(self, mic_on: bool):
+        """Called when mic is toggled from menu bar."""
+        self._mic_on = mic_on
+        if mic_on:
+            self.voice.speak("Microphone on, Boss.")
+            self.gui.set_status("IDLE")
+        else:
+            self.voice.speak("Microphone off, Boss.")
+            self.gui.set_status("MIC OFF")
+        logger.info(f"🎤 Mic toggle: {'ON' if mic_on else 'OFF'}")
+
+    def _on_quit_from_menu(self):
+        """Called when Quit is clicked in menu bar."""
+        self.voice.speak_sync("Goodbye Boss.")
+        logger.info("Shutdown from menu bar")
+
+    def _on_reminder(self, data: dict):
+        """Callback when a scheduled reminder fires."""
+        msg = data.get("message", "You have a reminder, Boss.")
+        logger.info(f"⏰ Reminder fired: {msg}")
+        self.voice.speak(f"Boss, reminder: {msg}")
+        self.gui.log_message(f"⏰ {msg}", "JARVIS")
 
     def start(self):
         logger.info("🚀 Jarvis starting")
@@ -1965,12 +2509,14 @@ class Jarvis:
 
         self.monitor.start()
         self.proactive.start()
+        if self.scheduler:
+            self.scheduler.start()
         self.voice.start_listening(
             main_callback=self.main_queue.put,
             confirmation_callback=self.processor.on_confirmation_audio,
         )
 
-        self.gui.set_status("IDLE", "#00FFFF")
+        self.gui.set_status("IDLE")
         threading.Thread(target=self._main_loop, daemon=True, name="main_loop").start()
         self.gui.run()
 
@@ -1980,21 +2526,24 @@ class Jarvis:
                 try:
                     audio = self.main_queue.get(timeout=1)
                 except queue.Empty:
-                    # Check session timeout
                     if self.active_mode and (time.time() - self.active_since) > Config.SESSION_TIMEOUT:
                         self.active_mode = False
-                        self.gui.set_status("IDLE", "#00FFFF")
+                        self.gui.set_status("IDLE")
                     continue
 
-                self.gui.set_status("PROCESSING", "#FFAA00")
+                # ── Mic off → drop audio silently ─────────────
+                if not self._mic_on:
+                    continue
+
+                self.gui.set_status("PROCESSING")
                 text = self.voice.transcribe(audio)
 
                 if not text:
-                    self.gui.set_status("LISTENING" if self.active_mode else "IDLE", "#00FFFF")
+                    self.gui.set_status("LISTENING" if self.active_mode else "IDLE")
                     continue
 
                 if self.voice.should_ignore(text):
-                    self.gui.set_status("LISTENING" if self.active_mode else "IDLE", "#00FFFF")
+                    self.gui.set_status("LISTENING" if self.active_mode else "IDLE")
                     continue
 
                 self.gui.log_message(text, "USER")
@@ -2004,24 +2553,21 @@ class Jarvis:
                     if self._has_wake_word(text):
                         self.active_mode  = True
                         self.active_since = time.time()
-                        self.gui.set_status("ACTIVE", "#00FF00")
+                        self.gui.set_status("LISTENING")
                         cmd = self._strip_wake(text)
                         if cmd:
                             self.voice.speak_sync("Yes Boss.")
                             self.processor.process(cmd)
                             self.active_mode = False
-                            self.gui.set_status("IDLE", "#00FFFF")
+                            self.gui.set_status("IDLE")
                         else:
-                            # Stay in active mode for next command
                             self.voice.speak_sync("Yes Boss.")
-                            self.gui.set_status("LISTENING", "#00FF00")
+                            self.gui.set_status("LISTENING")
                 else:
-                    # In active mode — process command, then return to listening
                     self.processor.process(text)
                     self.last_activity = time.time()
-                    # Stay active for follow-up conversation
                     self.active_since  = time.time()
-                    self.gui.set_status("LISTENING", "#00FF00")
+                    self.gui.set_status("LISTENING")
 
             except Exception as e:
                 logger.error(f"Main loop error: {e}", exc_info=True)
@@ -2062,15 +2608,22 @@ class Jarvis:
 
 def main():
     print(f"{Fore.CYAN}{'═' * 65}")
-    print(f"{Fore.CYAN}     JARVIS v4.0 — Human AI Edition")
-    print(f"{Fore.CYAN}     Gemini Intent Parsing | Screen Reader | URL-Scheme Msgs")
-    print(f"{Fore.CYAN}     Real Human Conversation | All Platforms")
+    print(f"{Fore.CYAN}     JARVIS v5.0 — OpenClaw Voice Agent")
+    print(f"{Fore.CYAN}     Computer Use | Shell | Files | Web | Automation")
+    print(f"{Fore.CYAN}     Full Voice-Controlled Computer Agent")
     print(f"{Fore.CYAN}{'═' * 65}{Style.RESET_ALL}\n")
 
     if not Config.GEMINI_API_KEY:
         print(f"{Fore.RED}⚠️  GEMINI_API_KEY not set in .env file!")
         print(f"    Create a .env file with: GEMINI_API_KEY=your_key_here{Style.RESET_ALL}\n")
 
+    print(f"{Fore.GREEN}🤖 AGENTS:{Style.RESET_ALL}")
+    print(f"  🖥️  Computer Use  — See screen → Click/Type/Scroll (voice-controlled)")
+    print(f"  🔧 Shell Executor — Run terminal commands by voice")
+    print(f"  📁 File Manager   — Create/read/delete/search files")
+    print(f"  🌐 Web Agent      — Browse, search, navigate web pages")
+    print(f"  ⏰ Scheduler      — Reminders, recurring tasks, workflows")
+    print()
     print(f"{Fore.YELLOW}📋 contacts.json — add your contacts like this:")
     print("""  {
     "rafi": {
@@ -2081,6 +2634,15 @@ def main():
     }
   }""")
     print(f"{Style.RESET_ALL}")
+
+    print(f"{Fore.CYAN}🎤 VOICE COMMANDS:{Style.RESET_ALL}")
+    print(f"  'Jarvis, click the settings button'     → Computer Use")
+    print(f"  'Jarvis, run git status'                 → Shell Executor")
+    print(f"  'Jarvis, create a file called notes.txt' → File Manager")
+    print(f"  'Jarvis, search for AI news'             → Web Search")
+    print(f"  'Jarvis, remind me in 10 min to stretch' → Scheduler")
+    print(f"  'Jarvis, open chrome and go to gmail'    → Computer Use (multi-step)")
+    print()
 
     try:
         jarvis = Jarvis()
