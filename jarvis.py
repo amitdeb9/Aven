@@ -224,6 +224,18 @@ class Config:
         "google":       "https://google.com",
         "github":       "https://github.com",
         "gmail":        "https://mail.google.com",
+        "chatgpt":      "https://chatgpt.com",
+        "claude":       "https://claude.ai",
+        "gemini":       "https://gemini.google.com",
+        "reddit":       "https://reddit.com",
+        "stackoverflow": "https://stackoverflow.com",
+        "linkedin":     "https://linkedin.com",
+        "twitter":      "https://x.com",
+        "x":            "https://x.com",
+        "netflix":      "https://netflix.com",
+        "drive":        "https://drive.google.com",
+        "maps":         "https://maps.google.com",
+        "amazon":       "https://amazon.com",
     }
 
     # Fuzzy shortcuts
@@ -671,13 +683,23 @@ class IntentParser:
             elif t_clean == wake:
                 return Intent(action="chat", query="hello", raw=text)
 
-        # ── Close / Quit App ─────────────────────────────────
-        close_match = re.search(r'^(?:close|quit|exit|stop|kill)\s+(.+)', t_clean)
-        if close_match:
-            target = close_match.group(1).strip()
+        # ── Quit App (Command + Q) ───────────────────────────
+        quit_match = re.search(r'^(?:quit|exit|force\s+close|terminate|kill)\s+(.+)', t_clean)
+        if quit_match:
+            target = quit_match.group(1).strip()
             if target in ("jarvis", "yourself", "all"):
                 return Intent(action="quit", raw=text)
-            return Intent(action="close_app", app_name=target, query=target, raw=text)
+            return Intent(action="quit_app", app_name=target, query=target, raw=text)
+
+        # ── Close Window / Red X Button (Command + W) ────────
+        close_match = re.search(r'^(?:close)\s*(.*)', t_clean)
+        if close_match:
+            target = close_match.group(1).strip()
+            if target in ("jarvis", "yourself"):
+                return Intent(action="quit", raw=text)
+            if target in ("", "window", "this", "this window", "current window", "tab", "this tab", "app"):
+                return Intent(action="close_window", app_name="", query=target, raw=text)
+            return Intent(action="close_window", app_name=target, query=target, raw=text)
 
         # ── 1. App & URL Opening ─────────────────────────────
         open_match = re.search(r'^(?:open|launch|start|go\s+to|visit|bring\s+up)\s+(.+)', t_clean)
@@ -708,6 +730,12 @@ class IntentParser:
                 return Intent(action="web_search", query=f"site:youtube.com {q}", raw=text)
 
         # ── 3. Media & Playback ──────────────────────────────
+        if any(w in t_clean for w in ("pause music", "pause song", "stop music", "resume music", "resume song", "pause", "resume", "play pause", "toggle music")):
+            return Intent(action="media_playpause", raw=text)
+        if any(w in t_clean for w in ("next song", "next track", "skip song", "skip track")):
+            return Intent(action="media_next", raw=text)
+        if any(w in t_clean for w in ("previous song", "previous track", "last song", "prev song")):
+            return Intent(action="media_prev", raw=text)
         if any(t_clean.startswith(w) for w in ("play ", "put on ", "listen to ")):
             song = re.sub(r'^(?:play|put\s+on|listen\s+to)\s+', '', t_clean).strip()
             return Intent(action="music", query=song, raw=text)
@@ -743,6 +771,20 @@ class IntentParser:
             return Intent(action="brightness_down", raw=text)
 
         # ── 6. System State ──────────────────────────────────
+        if any(w in t_clean for w in ("take a screenshot", "take screenshot", "screenshot", "screen capture", "capture screen", "capture my screen", "snap screen")):
+            return Intent(action="screenshot", raw=text)
+        if any(w in t_clean for w in ("battery", "battery level", "battery percentage", "check battery", "how much battery", "battery status")):
+            return Intent(action="battery", raw=text)
+        if any(w in t_clean for w in ("minimize", "minimize window", "hide window", "hide this window", "minimize this")):
+            return Intent(action="minimize_window", raw=text)
+        if any(w in t_clean for w in ("maximize", "maximize window", "fullscreen", "make fullscreen", "full screen", "toggle fullscreen")):
+            return Intent(action="fullscreen_window", raw=text)
+        if any(w in t_clean for w in ("show desktop", "go to desktop", "hide all windows", "clear desktop")):
+            return Intent(action="show_desktop", raw=text)
+        if any(w in t_clean for w in ("empty trash", "clear trash", "clean trash", "dump trash")):
+            return Intent(action="empty_trash", raw=text)
+        if any(w in t_clean for w in ("what can you do", "help", "commands", "show commands", "list commands", "voice commands", "all commands")):
+            return Intent(action="help", raw=text)
         if any(w in t_clean for w in ("lock", "lock screen", "lock mac", "lock laptop")):
             return Intent(action="lock", raw=text)
         if any(w in t_clean for w in ("sleep", "go to sleep", "put laptop to sleep")):
@@ -1148,7 +1190,7 @@ class VoiceEngine:
                 best_of=3,
                 vad_filter=False,  # Mic loop already handles chunk isolation
                 condition_on_previous_text=False,
-                initial_prompt="Jarvis, open VS Code. Close VS Code. Quit VS Code. Open YouTube. Open Chrome. Open web browser. Open Facebook. Close window. Quit application. What time is it? Volume up. Volume down. Mute. Unmute. Run git status.",
+                initial_prompt="Jarvis, open VS Code. Close VS Code. Quit VS Code. Open YouTube. Open Chrome. Open web browser. Open Facebook. Open ChatGPT. Take a screenshot. Check battery. Minimize window. Fullscreen. Show desktop. Pause music. Next track. Mute volume. What time is it? Run git status. Empty trash.",
             )
             text = " ".join(s.text for s in segments).strip().lower()
             if text:
@@ -1191,6 +1233,12 @@ class VoiceEngine:
             (r'\bchat\s*(?:g\s*beat|g\s*p\s*t|gpt)\b', 'chatgpt'),
             # Browser & Search
             (r'\b(?:share\s+it\s+on\s+google|share\s+on\s+google)\s+(?:for\s+)?(.+)', r'search google for \1'),
+            (r'\b(?:face\s*book|face\s*hook)\b', 'facebook'),
+            (r'\b(?:spot\s*a\s*fine|spot\s*if\s*i)\b', 'spotify'),
+            (r'\b(?:screen\s*shot|snap\s*shot|screen\s*shut)\b', 'screenshot'),
+            (r'\b(?:better\s*e|batter\s*e|betary|batry)\b', 'battery'),
+            (r'\b(?:full\s*screen|fool\s*screen)\b', 'fullscreen'),
+            (r'\b(?:mini\s*mice|mini\s*maze|mini\s*my)\b', 'minimize'),
         ]
         for pat, rep in fixes:
             text = re.sub(pat, rep, text, flags=re.IGNORECASE)
@@ -1680,7 +1728,53 @@ class SystemControl:
             return False
 
     @staticmethod
-    def close_app(name: str) -> bool:
+    def quit_app(name: str) -> bool:
+        """Quit the entire application using Command+Q."""
+        clean_target = name.strip()
+        aliases = {
+            "vs code": "Visual Studio Code",
+            "vscode": "Visual Studio Code",
+            "code": "Visual Studio Code",
+            "chrome": "Google Chrome",
+            "google chrome": "Google Chrome",
+            "web browser": "Google Chrome",
+            "safari": "Safari",
+            "terminal": "Terminal",
+            "iterm": "iTerm",
+            "finder": "Finder",
+            "spotify": "Spotify",
+            "discord": "Discord",
+            "telegram": "Telegram",
+            "whatsapp": "WhatsApp",
+            "notes": "Notes",
+            "docker": "Docker",
+            "postman": "Postman",
+            "figma": "Figma",
+            "notion": "Notion",
+            "xcode": "Xcode",
+            "slack": "Slack",
+            "zoom": "zoom.us",
+        }
+        app_name = aliases.get(clean_target.lower(), clean_target)
+        try:
+            script = f'''
+            tell application "{app_name}" to activate
+            delay 0.05
+            tell application "System Events" to keystroke "q" using {{command down}}
+            '''
+            r = subprocess.run(["osascript", "-e", script], capture_output=True, timeout=3)
+            if r.returncode == 0:
+                logger.info(f"Quit app via Command+Q: {app_name}")
+                return True
+            r2 = subprocess.run(["osascript", "-e", f'tell application "{app_name}" to quit'], capture_output=True, timeout=2)
+            return r2.returncode == 0
+        except Exception as e:
+            logger.error(f"Quit app error: {e}")
+            return False
+
+    @staticmethod
+    def close_window(name: str = "") -> bool:
+        """Close current window/tab using Command+W (macOS Red X Button)."""
         clean_target = name.strip()
         aliases = {
             "vs code": "Visual Studio Code",
@@ -1690,22 +1784,108 @@ class SystemControl:
             "google chrome": "Google Chrome",
             "safari": "Safari",
             "terminal": "Terminal",
+            "iterm": "iTerm",
             "finder": "Finder",
             "spotify": "Spotify",
+            "discord": "Discord",
+            "telegram": "Telegram",
+            "whatsapp": "WhatsApp",
+            "notes": "Notes",
         }
-        app_name = aliases.get(clean_target.lower(), clean_target)
+        app_name = aliases.get(clean_target.lower(), clean_target) if clean_target else ""
         try:
-            script = f'tell application "{app_name}" to quit'
+            if app_name:
+                script = f'''
+                tell application "{app_name}" to activate
+                delay 0.05
+                tell application "System Events" to keystroke "w" using {{command down}}
+                '''
+            else:
+                script = 'tell application "System Events" to keystroke "w" using {command down}'
             r = subprocess.run(["osascript", "-e", script], capture_output=True, timeout=3)
             if r.returncode == 0:
-                logger.info(f"Closed app gracefully: {app_name}")
+                logger.info(f"Closed window via Command+W (Red X Button): {app_name or 'active window'}")
                 return True
-            # Fallback killall
-            subprocess.run(["killall", app_name], capture_output=True, timeout=2)
-            return True
-        except Exception as e:
-            logger.error(f"Close app error: {e}")
+            if pyautogui:
+                pyautogui.hotkey("command", "w")
+                return True
             return False
+        except Exception as e:
+            logger.error(f"Close window error: {e}")
+            return False
+
+    @staticmethod
+    def minimize_window() -> bool:
+        """Minimize the active window using Command+M."""
+        try:
+            return subprocess.run(
+                ["osascript", "-e", 'tell application "System Events" to keystroke "m" using {command down}'],
+                check=False, timeout=2
+            ).returncode == 0
+        except Exception:
+            return False
+
+    @staticmethod
+    def fullscreen_window() -> bool:
+        """Toggle fullscreen mode using Command+Control+F."""
+        try:
+            return subprocess.run(
+                ["osascript", "-e", 'tell application "System Events" to keystroke "f" using {command down, control down}'],
+                check=False, timeout=2
+            ).returncode == 0
+        except Exception:
+            return False
+
+    @staticmethod
+    def show_desktop() -> bool:
+        """Show macOS desktop."""
+        try:
+            return subprocess.run(
+                ["osascript", "-e", 'tell application "System Events" to key code 103'],
+                check=False, timeout=2
+            ).returncode == 0
+        except Exception:
+            return False
+
+    @staticmethod
+    def take_screenshot() -> str:
+        """Capture screenshot to the user's Desktop folder."""
+        try:
+            desk = os.path.expanduser("~/Desktop")
+            ts = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+            path = os.path.join(desk, f"Screenshot_{ts}.png")
+            subprocess.run(["screencapture", "-x", path], check=True, timeout=5)
+            logger.info(f"📸 Screenshot saved to Desktop: {path}")
+            return path
+        except Exception as e:
+            logger.error(f"Screenshot error: {e}")
+            return ""
+
+    @staticmethod
+    def get_battery() -> str:
+        """Check battery percentage and status on macOS."""
+        try:
+            r = subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True, timeout=3)
+            out = r.stdout
+            m = re.search(r'(\d+%)', out)
+            percent = m.group(1) if m else "Unknown"
+            charging = "charging" in out.lower() or "charged" in out.lower()
+            status = "charging" if charging else "on battery"
+            return f"Battery is at {percent}, {status}."
+        except Exception:
+            return "Could not determine battery status."
+
+    @staticmethod
+    def empty_trash() -> bool:
+        """Empty the macOS trash."""
+        try:
+            subprocess.run(["osascript", "-e", 'tell application "Finder" to empty trash'], check=False, timeout=4)
+            return True
+        except Exception:
+            return False
+
+    # Backwards compatibility alias
+    close_app = quit_app
 
 
 # ══════════════════════════════════════════════════════════════
@@ -1752,6 +1932,42 @@ class MusicPlayer:
             return True
         except Exception:
             return False
+
+    @staticmethod
+    def playpause() -> bool:
+        """Toggle play/pause on active media player."""
+        for app in ("Spotify", "Music"):
+            try:
+                r = subprocess.run(["osascript", "-e", f'tell application "{app}" to playpause'], check=False, timeout=2)
+                if r.returncode == 0:
+                    return True
+            except Exception:
+                pass
+        return False
+
+    @staticmethod
+    def next_track() -> bool:
+        """Skip to next track."""
+        for app in ("Spotify", "Music"):
+            try:
+                r = subprocess.run(["osascript", "-e", f'tell application "{app}" to next track'], check=False, timeout=2)
+                if r.returncode == 0:
+                    return True
+            except Exception:
+                pass
+        return False
+
+    @staticmethod
+    def previous_track() -> bool:
+        """Go back to previous track."""
+        for app in ("Spotify", "Music"):
+            try:
+                r = subprocess.run(["osascript", "-e", f'tell application "{app}" to previous track'], check=False, timeout=2)
+                if r.returncode == 0:
+                    return True
+            except Exception:
+                pass
+        return False
 
 
 # ══════════════════════════════════════════════════════════════
@@ -1933,8 +2149,38 @@ class CommandProcessor:
             self._handle_screen(intent)
         elif a in ("open_app", "open_url"):
             self._handle_open(intent)
-        elif a == "close_app":
-            self._handle_close(intent)
+        elif a == "quit_app":
+            self._handle_quit_app(intent)
+        elif a in ("close_app", "close_window"):
+            self._handle_close_window(intent)
+        elif a == "screenshot":
+            path = self.sys.take_screenshot()
+            self.voice.speak("Screenshot captured and saved to your Desktop, Boss." if path else "Could not capture screenshot, Boss.")
+        elif a == "battery":
+            self.voice.speak(self.sys.get_battery())
+        elif a == "minimize_window":
+            self.sys.minimize_window()
+            self.voice.speak("Window minimized, Boss.")
+        elif a == "fullscreen_window":
+            self.sys.fullscreen_window()
+            self.voice.speak("Fullscreen toggled, Boss.")
+        elif a == "show_desktop":
+            self.sys.show_desktop()
+            self.voice.speak("Showing desktop, Boss.")
+        elif a == "media_playpause":
+            self.music.playpause()
+            self.voice.speak("Playback toggled, Boss.")
+        elif a == "media_next":
+            self.music.next_track()
+            self.voice.speak("Next track, Boss.")
+        elif a == "media_prev":
+            self.music.previous_track()
+            self.voice.speak("Previous track, Boss.")
+        elif a == "empty_trash":
+            self.sys.empty_trash()
+            self.voice.speak("Trash emptied, Boss.")
+        elif a == "help":
+            self.voice.speak("I can open or quit any app, close windows, control volume and brightness, play or skip songs, take screenshots, check battery, browse the web, and run terminal commands, Boss.")
         elif a == "music":
             self._handle_music(intent)
         elif a == "volume_up":
@@ -2182,6 +2428,18 @@ class CommandProcessor:
             "brave": "Brave Browser",
             "firefox": "Firefox",
             "capcut": "CapCut",
+            "docker": "Docker",
+            "postman": "Postman",
+            "figma": "Figma",
+            "notion": "Notion",
+            "zoom": "zoom.us",
+            "xcode": "Xcode",
+            "sublime": "Sublime Text",
+            "activity monitor": "Activity Monitor",
+            "task manager": "Activity Monitor",
+            "disk utility": "Disk Utility",
+            "app store": "App Store",
+            "calc": "Calculator",
         }
 
         target_compact = re.sub(r'[\s\-_]+', '', target)
@@ -2203,17 +2461,27 @@ class CommandProcessor:
             self.voice.speak(f"Couldn't find app {target}. Searching for it on Google, Boss.")
             webbrowser.open(f"https://www.google.com/search?q={urllib.parse.quote(target)}")
 
-    def _handle_close(self, intent: Intent):
+    def _handle_quit_app(self, intent: Intent):
         target = intent.app_name or intent.query or ""
         if not target:
-            self.voice.speak("Which application should I close, Boss?")
+            self.voice.speak("Which application should I quit, Boss?")
             return
-        self.gui.log_message(f"🛑 Closing {target}", "JARVIS")
-        success = self.sys.close_app(target)
+        self.gui.log_message(f"🛑 Quitting {target} (Cmd+Q)", "JARVIS")
+        success = self.sys.quit_app(target)
         if success:
-            self.voice.speak(f"Closed {target}, Boss.")
+            self.voice.speak(f"Quit {target}, Boss.")
         else:
-            self.voice.speak(f"Couldn't close {target}, Boss.")
+            self.voice.speak(f"Couldn't quit {target}, Boss.")
+
+    def _handle_close_window(self, intent: Intent):
+        target = intent.app_name or intent.query or ""
+        self.gui.log_message(f"❌ Closing window {target} (Cmd+W)", "JARVIS")
+        success = self.sys.close_window(target)
+        if success:
+            label = f"{target} window" if target else "window"
+            self.voice.speak(f"Closed {label}, Boss.")
+        else:
+            self.voice.speak("Couldn't close window, Boss.")
 
     # ── Music Handler ─────────────────────────────────────────
 
