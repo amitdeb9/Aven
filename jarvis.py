@@ -151,6 +151,11 @@ except ImportError:
     WebAgent = None
 
 try:
+    from agents.discord_comms_agent import DiscordAndCallAgent
+except ImportError:
+    DiscordAndCallAgent = None
+
+try:
     from automation.scheduler import HeartbeatScheduler, TaskStore, ScheduledTask
 except ImportError:
     HeartbeatScheduler = None
@@ -830,6 +835,112 @@ class IntentParser:
                           "the window", "the tab", "the app", "it", "this app", "current tab", "that", "that window"):
                 return Intent(action="close_window", app_name="", query=target, raw=text)
             return Intent(action="close_window", app_name=target, query=target, raw=text)
+
+        # ── 0. Discord Voice, Mic, Channels & WhatsApp/Telegram Calls ──
+        # Cut / End Call (WhatsApp, Telegram, Discord)
+        cut_m = re.search(
+            r'^(?:cut|end|hang\s+up|disconnect|drop|stop)\s+(?:the\s+|my\s+)?(?:(whatsapp|telegram|discord)\s+)?(?:voice\s+|video\s+)?calls?(?:\s+(?:on|in|from)\s+(whatsapp|telegram|discord))?$'
+            r'|^hang\s+up(?:\s+(?:on|in)\s+(whatsapp|telegram|discord))?$',
+            t_clean
+        )
+        if cut_m:
+            plat = (cut_m.group(1) or cut_m.group(2) or cut_m.group(3) or "").strip()
+            return Intent(action="cut_call", platform=plat, raw=text)
+
+        # Discord Join Voice
+        join_v = re.search(
+            r'^(?:join|connect\s+to|enter)\s+(?:the\s+)?(?:discord\s+)?(voice(?:\s+chat|\s+channel)?)(?:\s+(?:on|in)\s+discord)?$'
+            r'|^discord\s+join\s+(voice(?:\s+chat|\s+channel)?)$',
+            t_clean
+        )
+        if join_v:
+            ch = (join_v.group(1) or join_v.group(2) or "voice").strip()
+            return Intent(action="discord_join_voice", query=ch, raw=text)
+
+        # Discord Leave Voice
+        if re.search(
+            r'^(?:leave|disconnect(?:\s+from)?|exit)\s+(?:the\s+)?(?:discord\s+)?voice(?:\s+chat|\s+channel)?(?:\s+(?:on|in|from)\s+discord)?$'
+            r'|^discord\s+(?:leave|disconnect)(?:\s+voice)?$',
+            t_clean
+        ):
+            return Intent(action="discord_leave_voice", raw=text)
+
+        # Discord Unmute Mic (checked BEFORE mute)
+        if re.search(
+            r'^(?:unmute|un\s+mute)\s+(?:my\s+|the\s+)?(?:mic|microphone|mice|mike|voice|discord)(?:\s+(?:on|in)\s+discord)?$'
+            r'|^discord\s+(?:unmute|un\s+mute)(?:\s+(?:mic|microphone|mice|mike))?$'
+            r'|^(?:unmute|un\s+mute)\s+(?:on|in)\s+discord$',
+            t_clean
+        ):
+            return Intent(action="discord_unmute", raw=text)
+
+        # Discord Mute Mic
+        if re.search(
+            r'^mute\s+(?:my\s+|the\s+)?(?:mic|microphone|mice|mike|discord)(?:\s+(?:on|in)\s+discord)?$'
+            r'|^discord\s+mute(?:\s+(?:mic|microphone|mice|mike))?$'
+            r'|^mute\s+(?:on|in)\s+discord$',
+            t_clean
+        ):
+            return Intent(action="discord_mute", raw=text)
+
+        # Discord Deafen / Undeafen
+        if re.search(r'^(?:undeafen|un\s+deafen)(?:\s+(?:on\s+|in\s+)?discord)?$|^discord\s+(?:undeafen|un\s+deafen)$', t_clean):
+            return Intent(action="discord_undeafen", raw=text)
+        if re.search(r'^deafen(?:\s+(?:on\s+|in\s+)?discord)?$|^discord\s+deafen$', t_clean):
+            return Intent(action="discord_deafen", raw=text)
+
+        # WhatsApp & Telegram Voice/Video Call Anyone by Name
+        is_video_call = bool(re.search(r'\bvideo\s+call\b', t_clean))
+        call_m1 = re.search(
+            r'^(?:make\s+a\s+)?(?:video\s+|voice\s+|audio\s+)?call\s+(?:to\s+|with\s+)?(.+?)\s+(?:on|in|using|via|from)\s+(whatsapp|telegram|discord)$',
+            t_clean
+        )
+        call_m2 = re.search(
+            r'^(whatsapp|telegram)\s+(?:video\s+|voice\s+|audio\s+)?call\s+(?:to\s+|with\s+)?(.+)$',
+            t_clean
+        )
+        call_m3 = re.search(
+            r'^(?:open|in|on)\s+(whatsapp|telegram)\s+(?:and\s+)?(?:video\s+|voice\s+|audio\s+)?call\s+(?:to\s+|with\s+)?(.+)$',
+            t_clean
+        )
+        call_m4 = re.search(
+            r'^(?:make\s+a\s+)?(?:video\s+|voice\s+|audio\s+)?call\s+(?:to\s+|with\s+)?([a-z0-9 ]+)$',
+            t_clean
+        )
+        if call_m1:
+            return Intent(action="call_contact", contact=call_m1.group(1).strip(), platform=call_m1.group(2).strip(),
+                          sub_action="video" if is_video_call else "audio", raw=text)
+        if call_m2:
+            return Intent(action="call_contact", contact=call_m2.group(2).strip(), platform=call_m2.group(1).strip(),
+                          sub_action="video" if is_video_call else "audio", raw=text)
+        if call_m3:
+            return Intent(action="call_contact", contact=call_m3.group(2).strip(), platform=call_m3.group(1).strip(),
+                          sub_action="video" if is_video_call else "audio", raw=text)
+        if call_m4 and call_m4.group(1).strip() not in ("me", "it", "back"):
+            return Intent(action="call_contact", contact=call_m4.group(1).strip(), platform="",
+                          sub_action="video" if is_video_call else "audio", raw=text)
+
+        # Discord Open Channel / Group of the Server
+        discord_ch_m = re.search(
+            r'^(?:open|go\s+to|switch\s+to|show)\s+(?:the\s+)?(.+?)\s+(?:(?:channel|group)\s+)?(?:on|in|from|of)\s+(?:the\s+)?(?:discord|server)(?:\s+server|\s+group|\s+channel)?$'
+            r'|^(?:open|go\s+to|switch\s+to)\s+discord\s+(?:and\s+(?:open|go\s+to)\s+)?(?:channel\s+|group\s+)?(.+)$'
+            r'|^(?:open|go\s+to|switch\s+to)\s+(?:the\s+)?(.+?)\s+(?:channel|group)(?:\s+(?:of|in|on)\s+(?:the\s+)?(?:server|discord))?$',
+            t_clean
+        )
+        if discord_ch_m:
+            ch = (discord_ch_m.group(1) or discord_ch_m.group(2) or discord_ch_m.group(3) or "").strip()
+            if ch and ch not in ("discord", "youtube", "whatsapp", "telegram", "chrome", "browser"):
+                if ch in ("voice", "voice channel"):
+                    return Intent(action="discord_join_voice", query="voice", raw=text)
+                return Intent(action="discord_channel", query=ch, raw=text)
+
+        # Direct open of known Project SHIELD Discord channels ("open spicrawl", "open daily report", "open general", etc.)
+        if DiscordAndCallAgent:
+            open_ch_direct = re.search(r'^(?:open|go\s+to|switch\s+to)\s+(?:the\s+)?(.+)$', t_clean)
+            if open_ch_direct:
+                cand = open_ch_direct.group(1).strip()
+                if cand in DiscordAndCallAgent.DISCORD_CHANNELS:
+                    return Intent(action="discord_channel", query=cand, raw=text)
 
         # ── 1A. Browser Search, YouTube Search & Facebook Search (checked BEFORE open_app) ──
         def _extract_search_q(s: str, plat_pat: str) -> str:
@@ -1574,10 +1685,19 @@ class VoiceEngine:
             (r'^(?:jarvis\s+)?search\s+(?:in|on)\s+(youtube|facebook|google|browser)\s+open$', r'open \1'),
             # Common apps & actions
             (r'\b(?:upen|opan|hoppen)\b', 'open'),
+            (r'\b(?:cloase|cloz|cloes)\b', 'close'),
             (r'\b(?:crome|google\s*crome|chrom)\b', 'chrome'),
             (r'\b(?:termeenal|tar\s*minal|terminel)\b', 'terminal'),
-            (r'\b(?:worship|what\s*sap|watts\s*app|what\'s\s*app)\b', 'whatsapp'),
-            (r'\b(?:telecom|intel\s*gam|tele\s*gram)\b', 'telegram'),
+            (r'\b(?:worship|what\s*sap|watts\s*app|what\'?s\s*app|whatasapp|what\s*s\s*up\s*(?=(?:call|message)))\b', 'whatsapp'),
+            (r'\b(?:telecom|intel\s*gam|tele\s*gram|teli\s*gram)\b', 'telegram'),
+            (r'\b(?:dis\s*coard|dis\s*cord|this\s*cord|disc\s*cord|this\s*card|the\s*cord)\b', 'discord'),
+            (r'\b(?:join\s+(?:vois|boys|boy|void|voic))\b', 'join voice'),
+            (r'\b(?:(?:leave|live|leaf)\s+(?:vois|voice|boys|void))\b', 'leave voice'),
+            (r'\b(?:un\s*mute|on\s*mute)\s+(?:mice|mike|mic|my\s+mic)\b', 'unmute mic'),
+            (r'\bmute\s+(?:mice|mike|my\s+mice|my\s+mike)\b', 'mute mic'),
+            (r'\b(?:cut|kat|card|cart|caught)\s+(?:the\s+)?(?:col|coal|cowl|cal|call)\b', 'cut call'),
+            (r'\b(?:spy\s*crawl|spider\s*crawl|spi\s*crawl|spicier)\b', 'spicrawl'),
+            (r'\b(?:no\s+cap)\b', 'nocap'),
             (r'\b(?:in\s*the\s*gram|instant\s*gram)\b', 'instagram'),
             (r'\b(?:volumn|volumne)\b', 'volume'),
             (r'\bbrighteners\b', 'brightness'),
@@ -3199,6 +3319,48 @@ class CommandProcessor:
                 "refresh_page": "Refreshed, Boss.", "switch_app": "Switched app.",
                 "scroll_down": "Scrolling down.", "scroll_up": "Scrolling up.",
             }[a])
+        # ── Discord Voice, Server Channels & WhatsApp/Telegram Calls ──
+        elif a == "discord_join_voice" and DiscordAndCallAgent:
+            _, msg = DiscordAndCallAgent.join_discord_voice(intent.query or "voice")
+            self.gui.log_message(f"🔊 {msg}", "JARVIS")
+            self.voice.speak(msg)
+        elif a == "discord_leave_voice" and DiscordAndCallAgent:
+            _, msg = DiscordAndCallAgent.leave_discord_voice()
+            self.gui.log_message(f"📴 {msg}", "JARVIS")
+            self.voice.speak(msg)
+        elif a == "discord_mute" and DiscordAndCallAgent:
+            _, msg = DiscordAndCallAgent.set_discord_mute(True)
+            self.gui.log_message(f"🔇 {msg}", "JARVIS")
+            self.voice.speak(msg)
+        elif a == "discord_unmute" and DiscordAndCallAgent:
+            _, msg = DiscordAndCallAgent.set_discord_mute(False)
+            self.gui.log_message(f"🎙️ {msg}", "JARVIS")
+            self.voice.speak(msg)
+        elif a == "discord_deafen" and DiscordAndCallAgent:
+            _, msg = DiscordAndCallAgent.set_discord_deafen(True)
+            self.gui.log_message(f"🎧 {msg}", "JARVIS")
+            self.voice.speak(msg)
+        elif a == "discord_undeafen" and DiscordAndCallAgent:
+            _, msg = DiscordAndCallAgent.set_discord_deafen(False)
+            self.gui.log_message(f"🎧 {msg}", "JARVIS")
+            self.voice.speak(msg)
+        elif a == "discord_channel" and DiscordAndCallAgent:
+            _, msg = DiscordAndCallAgent.open_discord_channel(intent.query)
+            self.gui.log_message(f"💬 {msg}", "JARVIS")
+            self.voice.speak(msg)
+        elif a == "call_contact" and DiscordAndCallAgent:
+            plat = intent.platform.strip()
+            if not plat:
+                pref_plat, _ = self.contacts.get_preferred(intent.contact)
+                plat = pref_plat or "whatsapp"
+            video = (intent.sub_action == "video")
+            self.voice.speak(f"Calling {intent.contact} on {plat.title()}, Boss.")
+            _, msg = DiscordAndCallAgent.call_contact(intent.contact, platform=plat, video=video)
+            self.gui.log_message(f"📞 {msg}", "JARVIS")
+        elif a == "cut_call" and DiscordAndCallAgent:
+            _, msg = DiscordAndCallAgent.cut_call(intent.platform)
+            self.gui.log_message(f"☎️ {msg}", "JARVIS")
+            self.voice.speak(msg)
         else:
             self._handle_chat(raw, intent)
 
@@ -3465,12 +3627,9 @@ class CommandProcessor:
     # ── System Handlers ───────────────────────────────────────
 
     def _handle_sleep(self):
-        if self._ask_confirm("Should I put the laptop to sleep, Boss?"):
-            self.voice.speak_sync("Sleeping now, Boss. Goodnight.")
-            time.sleep(0.8)
-            self.sys.sleep_system()
-        else:
-            self.voice.speak("Okay Boss, staying awake.")
+        self.voice.speak_sync("Sleeping now, Boss. Goodnight.")
+        time.sleep(0.3)
+        self.sys.sleep_system()
 
     def _handle_quit(self):
         if self._ask_confirm("Should I shut down, Boss?"):
@@ -4042,7 +4201,7 @@ class Jarvis:
                     if self._pending_text and (time.time() - self._pending_time) > 1.5:
                         pending, self._pending_text = self._pending_text, ""
                         self._handle_text(pending)
-                    if self.active_mode and (time.time() - self.active_since) > Config.SESSION_TIMEOUT:
+                    if self.active_mode and (time.time() - self.active_since) > 8.0:
                         self.active_mode = False
                         self.gui.set_status("IDLE")
                     continue
@@ -4062,10 +4221,19 @@ class Jarvis:
                     self.gui.set_status("LISTENING" if self.active_mode else "IDLE")
                     continue
 
-                # ── Merge a sentence split by a natural pause ("open ..." + "youtube") ──
+                # ── Merge a sentence split by a natural pause ("Jarvis open ..." + "youtube") ──
                 if self._pending_text and (time.time() - self._pending_time) < 5.0:
                     text = f"{self._pending_text} {text}".strip()
                 self._pending_text = ""
+
+                # ── STRICT WAKE WORD CHECK ("Jarvis" required) ──
+                # Only process or buffer if "Jarvis" was spoken (or within 8s after standalone "Jarvis")
+                in_followup = self.active_mode and (time.time() - self.active_since) <= 8.0
+                if not self._has_wake_word(text) and not in_followup:
+                    logger.info(f"🤫 Ignored (no 'Jarvis' wake word): '{text}'")
+                    self.gui.set_status("IDLE")
+                    continue
+
                 if self._is_incomplete(text):
                     self._pending_text = text
                     self._pending_time = time.time()
@@ -4083,7 +4251,7 @@ class Jarvis:
     _DANGLING_VERBS = {
         "open", "launch", "start", "close", "quit", "exit", "kill", "play", "search",
         "google", "find", "set", "message", "text", "send", "tell", "remind", "add",
-        "turn", "switch", "go", "what", "whats", "what's", "how", "take", "run",
+        "turn", "switch", "go", "what", "whats", "what's", "how", "take", "run", "call",
     }
     # Prepositions/conjunctions are incomplete up to 5 words ("search on youtube for", "set a timer for")
     _DANGLING_PREPS = {
@@ -4103,14 +4271,20 @@ class Jarvis:
         return False
 
     def _handle_text(self, text: str):
-        """Route one complete, transcribed user utterance."""
+        """Route one complete, transcribed user utterance (strictly gated by 'Jarvis' wake word)."""
+        has_wake = self._has_wake_word(text)
+        in_followup = self.active_mode and (time.time() - self.active_since) <= 8.0
+
+        if not has_wake and not in_followup:
+            logger.info(f"🤫 Ignored (no 'Jarvis' wake word): '{text}'")
+            self.gui.set_status("IDLE")
+            return
+
         self.gui.log_message(text, "USER")
         self.last_activity = time.time()
-
-        has_wake = self._has_wake_word(text)
         cmd = self._strip_wake(text) if has_wake else text
 
-        # If user only said the wake word ("Jarvis")
+        # If user only said the wake word ("Jarvis") → open an 8s follow-up window for the command
         if has_wake and not cmd:
             self.active_mode = True
             self.active_since = time.time()
@@ -4118,27 +4292,11 @@ class Jarvis:
             self.gui.set_status("LISTENING")
             return
 
-        # If already in active conversation or user addressed Jarvis by name
-        if self.active_mode or has_wake:
-            self.active_mode = True
-            self.active_since = time.time()
-            self.gui.set_status("ACTIVE")
-            self.processor.process(cmd or text)
-            self.gui.set_status("LISTENING")
-        else:
-            # Not in active mode and no wake word: check if it's an actionable command
-            # (e.g. "close vs code", "quit vs code", "open youtube", "mute", "what time is it")
-            intent = self.intent_parser.parse(cmd)
-            if intent.action != "chat":
-                self.active_mode = True
-                self.active_since = time.time()
-                self.gui.set_status("ACTIVE")
-                self.processor.process(cmd)
-                self.gui.set_status("LISTENING")
-            else:
-                # Non-command conversational background chatter without wake word → ignore safely
-                logger.debug(f"Ignoring background conversation: {text}")
-                self.gui.set_status("IDLE")
+        # Execute the command and immediately require "Jarvis" again for the next command
+        self.active_mode = False
+        self.gui.set_status("ACTIVE")
+        self.processor.process(cmd or text)
+        self.gui.set_status("IDLE")
 
     def _has_wake_word(self, text: str) -> bool:
         t = re.sub(r'[^a-z0-9 ]', ' ', text.lower())
@@ -4151,14 +4309,21 @@ class Jarvis:
             return True
         if fuzz:
             for tok in tokens:
-                if 4 <= len(tok) <= 8 and fuzz.ratio(tok, "jarvis") >= 82:
+                if 4 <= len(tok) <= 8 and fuzz.ratio(tok, "jarvis") >= 80:
                     return True
         return False
 
     def _strip_wake(self, text: str) -> str:
-        t = re.sub(r'[^a-z0-9 ]', ' ', text.lower())
+        t = re.sub(r'[^a-z0-9.\-_ ]', ' ', text.lower())
         aliases = {Config.WAKE_PHRASE, *[a.lower() for a in Config.WAKE_ALTERNATIVES]}
-        kept = [tok for tok in t.split() if tok not in aliases]
+        kept = []
+        for tok in t.split():
+            tok_clean = tok.strip(".-_")
+            if tok_clean in aliases:
+                continue
+            if fuzz and 4 <= len(tok_clean) <= 8 and fuzz.ratio(tok_clean, "jarvis") >= 80:
+                continue
+            kept.append(tok)
         return " ".join(kept).strip()
 
     @staticmethod
