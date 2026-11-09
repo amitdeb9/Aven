@@ -86,3 +86,41 @@ All commands can be spoken directly (e.g. *"open VS Code"*) or preceded by your 
 | `list files` | Lists directory contents |
 | `remind me in <minutes> to <task>` | Sets a scheduled reminder |
 | `water reminder` | Dedicated hydration timer fires every 45 minutes |
+
+---
+
+## 🧑 7. Daily Life Tools
+
+| Voice Command | Action |
+| :--- | :--- |
+| `set a timer for 5 minutes` / `timer for half an hour` | Background timer with voice + notification alarm |
+| `cancel the timer` | Cancels all running timers |
+| `what's the weather` / `weather in Delhi` | Live weather (no API key) |
+| `take a note buy milk` / `read my notes` / `clear my notes` | Quick notes |
+| `add call mom to my to do list` / `read my to do list` / `clear my to do list` | To-do list |
+| `what is 15% of 800` / `what's 25 times 4` | Instant offline calculator |
+| `how much disk space` / `check wifi` / `read clipboard` | System info |
+| `tell me a joke` / `motivate me` | Fun & inspiration |
+
+## 🗂️ 8. Browser Tabs
+
+| Voice Command | Action |
+| :--- | :--- |
+| `new tab` / `reopen closed tab` | Cmd+T / Cmd+Shift+T |
+| `next tab` / `previous tab` | Switch tabs |
+| `refresh the page` | Cmd+R |
+| `switch app` | Cmd+Tab |
+
+---
+
+## 🎤 Voice Recognition Troubleshooting
+
+Run the live mic tester to see exactly what Jarvis hears:
+
+```bash
+./bin/python3 mic_test.py
+```
+
+- Jarvis uses **Silero neural VAD**: background noise and fans are ignored, and quiet voices are boosted automatically.
+- You can pause mid-sentence ("open … YouTube"). Jarvis waits up to 6s for the rest.
+- Tuning (in `.env`): `END_SILENCE_SECONDS=1.0` (raise it if you get cut off), `VAD_START_PROB=0.5` (lower it if soft speech is missed).

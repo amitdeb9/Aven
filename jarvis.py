@@ -187,14 +187,20 @@ class Config:
 
     # Audio
     SAMPLE_RATE    = 16000
-    CHUNK_SIZE     = 1024
+    CHUNK_SIZE     = 512        # 32ms frames — native frame size of the Silero VAD
     CHANNELS       = 1
+    # Energy fallback (only used if Silero VAD / onnxruntime is unavailable)
     SILENCE_THRESHOLD  = int(os.getenv("SILENCE_THRESHOLD", "140"))
-    MAX_SILENCE_CHUNKS = 22     # ~1.4s pause before processing (allows natural speech without cut-off)
-    MIN_SPEECH_CHUNKS  = 2      # Fast trigger on speech start
     NOISE_FLOOR_ALPHA  = float(os.getenv("NOISE_FLOOR_ALPHA", "0.95"))
-    NOISE_MARGIN       = float(os.getenv("NOISE_MARGIN", "1.35"))
-    MIN_UTTERANCE_SECONDS = float(os.getenv("MIN_UTTERANCE_SECONDS", "0.25"))
+    NOISE_MARGIN       = float(os.getenv("NOISE_MARGIN", "1.8"))
+    # Neural voice activity detection (Silero) — robust to fans, typing, quiet voices
+    VAD_START_PROB     = float(os.getenv("VAD_START_PROB", "0.5"))    # prob to treat a frame as speech
+    VAD_END_PROB       = float(os.getenv("VAD_END_PROB", "0.35"))     # lower prob keeps speech going (hysteresis)
+    PRE_ROLL_SECONDS   = float(os.getenv("PRE_ROLL_SECONDS", "0.5"))  # audio kept before speech starts (no clipped first word)
+    END_SILENCE_SECONDS = float(os.getenv("END_SILENCE_SECONDS", "1.0"))  # pause that ends a command
+    MAX_UTTERANCE_SECONDS = float(os.getenv("MAX_UTTERANCE_SECONDS", "15"))
+    MIN_UTTERANCE_SECONDS = float(os.getenv("MIN_UTTERANCE_SECONDS", "0.3"))  # min real speech (filters clicks/coughs)
+    STT_THREADS        = int(os.getenv("STT_THREADS", "4"))  # M1 performance cores
 
     # Session
     SESSION_TIMEOUT       = 20    # seconds of silence → back to idle
@@ -683,6 +689,60 @@ class IntentParser:
             elif t_clean == wake:
                 return Intent(action="chat", query="hello", raw=text)
 
+        # ── Daily Human Tools (checked first — very specific phrases) ──
+        if re.search(r'\b(?:cancel|stop|clear|delete)\s+(?:the\s+|all\s+|my\s+)?timers?\b', t_clean):
+            return Intent(action="cancel_timer", raw=text)
+        if re.search(r'\b(?:set\s+(?:a\s+|an\s+)?timer|timer\s+for|start\s+(?:a\s+)?timer|countdown)\b', t_clean):
+            return Intent(action="set_timer", query=t_clean, raw=text)
+        if re.search(r'\b(?:clear|delete|erase)\s+(?:all\s+)?(?:my\s+)?notes\b', t_clean):
+            return Intent(action="clear_notes", raw=text)
+        if re.search(r'\b(?:read|show|what\s+are|list|tell\s+me)\s+(?:all\s+)?(?:my\s+)?notes\b', t_clean) or t_clean in ("my notes", "notes list"):
+            return Intent(action="read_notes", raw=text)
+        note_m = re.search(r'^(?:take\s+(?:a\s+)?note|make\s+(?:a\s+)?note|add\s+(?:a\s+)?note|note\s+down|write\s+down|note\s+that|remember\s+that)\s*(?:that\s+|of\s+|to\s+)?(.*)', t_clean)
+        if note_m:
+            return Intent(action="add_note", query=note_m.group(1).strip(), raw=text)
+        if re.search(r'\b(?:clear|delete|erase)\s+(?:all\s+)?(?:my\s+)?(?:to\s*do|todo)s?(?:\s+list)?\b', t_clean):
+            return Intent(action="clear_todos", raw=text)
+        if re.search(r'\b(?:read|show|what\s+s\s+on|what\s+is\s+on|list|tell\s+me)\s+(?:all\s+)?(?:my\s+)?(?:to\s*do|todo)s?(?:\s+list)?\b', t_clean) or t_clean in ("my todos", "my to do list", "to do list", "todo list"):
+            return Intent(action="read_todos", raw=text)
+        todo_m = re.search(r'^(?:add|put)\s+(.+?)\s+(?:to|on|in)\s+(?:my\s+)?(?:to\s*do|todo)(?:\s+list)?$', t_clean) or \
+                 re.search(r'^(?:add\s+(?:a\s+)?(?:to\s*do|todo|task)|new\s+(?:to\s*do|todo|task))\s*(.*)', t_clean)
+        if todo_m:
+            return Intent(action="add_todo", query=todo_m.group(1).strip(), raw=text)
+        weather_m = re.search(r'\b(?:weather|temperature|forecast)\b(?:.*?\b(?:in|at|for)\s+([a-z ]+))?', t_clean)
+        if weather_m and not t_clean.startswith(("search", "google", "open")):
+            return Intent(action="weather", query=(weather_m.group(1) or "").replace("today", "").replace("now", "").strip(), raw=text)
+        if re.search(r'\b(?:disk\s*space|storage\s*(?:left|space|status)?|disk\s*usage|free\s*space)\b', t_clean) and "open" not in t_clean:
+            return Intent(action="disk_space", raw=text)
+        if re.search(r'\b(?:wi\s*fi|wifi|internet\s+connection|which\s+network|what\s+network)\b', t_clean) and not t_clean.startswith(("turn", "open")):
+            return Intent(action="wifi_status", raw=text)
+        if re.search(r'\b(?:read|what\s+s\s+on|what\s+is\s+on|check)\s+(?:my\s+|the\s+)?clipboard\b', t_clean) or t_clean == "clipboard":
+            return Intent(action="clipboard", raw=text)
+        if re.search(r'\d', t) and re.search(r'(?:\bplus\b|\bminus\b|\btimes\b|multiplied|divided|\bover\b|percent|%|\d\s*[x*/+\-]\s*\d)', t) and \
+                re.search(r'^(?:jarvis\s+)?(?:calculate|compute|what\s+is|what\s+s|whats|how\s+much\s+is|\d)', t_clean):
+            return Intent(action="calculate", query=t, raw=text)
+        if re.search(r'\b(?:tell\s+me\s+a\s+joke|joke|make\s+me\s+laugh|something\s+funny)\b', t_clean):
+            return Intent(action="joke", raw=text)
+        if re.search(r'\b(?:quote|motivate\s+me|motivation|inspire\s+me)\b', t_clean):
+            return Intent(action="quote", raw=text)
+
+        # ── Browser tabs & navigation ────────────────────────
+        if re.search(r'^(?:open\s+)?(?:a\s+)?new\s+tab$', t_clean):
+            return Intent(action="new_tab", raw=text)
+        if re.search(r'\b(?:reopen|restore|undo\s+close)(?:\s+(?:the\s+)?(?:last\s+)?(?:closed\s+)?tab)?\b', t_clean):
+            return Intent(action="reopen_tab", raw=text)
+        if re.search(r'\b(?:next\s+tab|tab\s+right|switch\s+tab)\b', t_clean):
+            return Intent(action="next_tab", raw=text)
+        if re.search(r'\b(?:previous\s+tab|prev\s+tab|last\s+tab|tab\s+left)\b', t_clean):
+            return Intent(action="prev_tab", raw=text)
+        if re.search(r'^(?:refresh|reload)(?:\s+(?:the\s+|this\s+)?(?:page|tab|site))?$', t_clean):
+            return Intent(action="refresh_page", raw=text)
+        if re.search(r'^(?:switch\s+(?:app|apps|application|window)|next\s+app|change\s+app)$', t_clean):
+            return Intent(action="switch_app", raw=text)
+        if re.search(r'^(?:scroll\s+down|page\s+down|go\s+down)$', t_clean):
+            return Intent(action="scroll_down", raw=text)
+        if re.search(r'^(?:scroll\s+up|page\s+up|go\s+up)$', t_clean):
+            return Intent(action="scroll_up", raw=text)
         # ── Quit App (Command + Q) ───────────────────────────
         quit_match = re.search(r'^(?:quit|exit|force\s+close|terminate|kill)\s+(.+)', t_clean)
         if quit_match:
@@ -697,7 +757,8 @@ class IntentParser:
             target = close_match.group(1).strip()
             if target in ("jarvis", "yourself"):
                 return Intent(action="quit", raw=text)
-            if target in ("", "window", "this", "this window", "current window", "tab", "this tab", "app"):
+            if target in ("", "window", "this", "this window", "current window", "tab", "this tab", "app",
+                          "the window", "the tab", "the app", "it", "this app", "current tab", "that", "that window"):
                 return Intent(action="close_window", app_name="", query=target, raw=text)
             return Intent(action="close_window", app_name=target, query=target, raw=text)
 
@@ -1149,22 +1210,65 @@ class SmartMessenger:
 #                   VOICE ENGINE
 # ══════════════════════════════════════════════════════════════
 
+class StreamingVAD:
+    """Frame-by-frame Silero VAD (bundled with faster-whisper) that keeps its
+    recurrent state between 32ms frames — far more reliable than a loudness threshold."""
+    FRAME = 512
+    CONTEXT = 64
+
+    def __init__(self):
+        from faster_whisper.vad import get_vad_model
+        self._session = get_vad_model().session
+        self.reset()
+
+    def reset(self):
+        self._h = np.zeros((1, 1, 128), dtype=np.float32)
+        self._c = np.zeros((1, 1, 128), dtype=np.float32)
+        self._ctx = np.zeros(self.CONTEXT, dtype=np.float32)
+
+    def __call__(self, frame: "np.ndarray") -> float:
+        x = np.concatenate([self._ctx, frame]).reshape(1, -1).astype(np.float32)
+        out, self._h, self._c = self._session.run(None, {"input": x, "h": self._h, "c": self._c})
+        self._ctx = frame[-self.CONTEXT:]
+        return float(np.asarray(out).reshape(-1)[0])
+
+
 class VoiceEngine:
+    # Short vocabulary prompt: biases Whisper toward Jarvis words without making it
+    # hallucinate whole command sentences on noise (long prompts cause that).
+    _STT_PROMPT = ("Jarvis, open VS Code, quit VS Code, close window, YouTube, Chrome, Safari, "
+                   "WhatsApp, Telegram, Spotify, ChatGPT, screenshot, volume, brightness, timer, to-do.")
+    _STT_HOTWORDS = "Jarvis VS Code YouTube Chrome WhatsApp Spotify ChatGPT"
+    # Classic Whisper hallucinations produced on silence/noise
+    _HALLUCINATIONS = {
+        "you", "the", "a", "i", "so", "and", "but", "it", "um", "uh", "hmm", "oh",
+        "thanks for watching", "thank you for watching", "please subscribe",
+        "subscribe", "music", "applause", "silence", "beep",
+    }
+
     def __init__(self):
         if not WhisperModel:
             raise RuntimeError("faster-whisper not installed")
 
         device, compute = self._best_device()
-        self.whisper = WhisperModel(Config.STT_MODEL, device=device, compute_type=compute)
+        self.whisper = WhisperModel(Config.STT_MODEL, device=device, compute_type=compute,
+                                    cpu_threads=Config.STT_THREADS)
         self.is_listening = False
         self.is_speaking  = threading.Event()
         self._tts_lock    = threading.Lock()
         self._tts_proc: Optional[subprocess.Popen] = None
-        self._last_spoken = {"text": "", "time": 0.0}
+        self._last_spoken = {"text": "", "time": 0.0, "end": 0.0}
         self._mute_until  = 0.0
         self._use_confirmation = threading.Event()
         self._main_cb = None
         self._confirmation_cb = None
+
+        try:
+            self.vad: Optional[StreamingVAD] = StreamingVAD()
+            logger.info("✅ Silero VAD ready (neural speech detection)")
+        except Exception as e:
+            self.vad = None
+            logger.warning(f"Silero VAD unavailable ({e}) — falling back to energy detection")
 
         logger.info(f"✅ Whisper ready: {Config.STT_MODEL} ({device}/{compute})")
 
@@ -1179,26 +1283,61 @@ class VoiceEngine:
             pass
         return "cpu", "int8"
 
+    @staticmethod
+    def _prepare_audio(audio_bytes: bytes) -> "np.ndarray":
+        """int16 bytes → float32, DC removed, gain-normalized, padded with short silence."""
+        audio = np.frombuffer(audio_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+        if audio.size == 0:
+            return audio
+        audio = audio - float(np.mean(audio))
+        peak = float(np.max(np.abs(audio)))
+        if peak > 1e-4:
+            # Boost quiet / far-from-mic speech (max 12x), never clip loud speech
+            audio = audio * min(0.9 / peak, 12.0)
+        pad = np.zeros(int(0.2 * Config.SAMPLE_RATE), dtype=np.float32)
+        return np.concatenate([pad, audio, pad])
+
     def transcribe(self, audio_bytes: bytes) -> str:
         try:
-            audio_np = np.frombuffer(audio_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+            t0 = time.time()
+            audio_np = self._prepare_audio(audio_bytes)
+            if audio_np.size < int(0.3 * Config.SAMPLE_RATE):
+                return ""
             segments, info = self.whisper.transcribe(
                 audio_np,
                 task="transcribe",
                 language="en",
-                beam_size=3,
-                best_of=3,
-                vad_filter=False,  # Mic loop already handles chunk isolation
+                beam_size=5,
+                best_of=5,
+                temperature=[0.0, 0.2, 0.4],
+                vad_filter=False,  # Mic loop already isolates speech with Silero VAD
                 condition_on_previous_text=False,
-                initial_prompt="Jarvis, open VS Code. Close VS Code. Quit VS Code. Open YouTube. Open Chrome. Open web browser. Open Facebook. Open ChatGPT. Take a screenshot. Check battery. Minimize window. Fullscreen. Show desktop. Pause music. Next track. Mute volume. What time is it? Run git status. Empty trash.",
+                without_timestamps=True,
+                no_speech_threshold=0.6,
+                log_prob_threshold=-1.0,
+                compression_ratio_threshold=2.4,
+                initial_prompt=self._STT_PROMPT,
+                hotwords=self._STT_HOTWORDS,
             )
-            text = " ".join(s.text for s in segments).strip().lower()
+            kept = []
+            for s in segments:
+                # Drop segments Whisper itself thinks are noise / made up
+                if s.no_speech_prob > 0.6 and s.avg_logprob < -0.7:
+                    continue
+                if s.avg_logprob < -1.25 or s.compression_ratio > 2.6:
+                    continue
+                kept.append(s.text)
+            raw = " ".join(kept).strip()
+            text = raw.lower()
             if text:
                 text = self._fix_common_errors(text)
-            # Filter out hallucinations (very short or repetitive)
-            if len(text) <= 2:
+            dur = len(audio_bytes) / 2 / Config.SAMPLE_RATE
+            logger.info(f"🗣️ Heard: '{raw}' → '{text}' ({dur:.1f}s audio, STT {time.time() - t0:.2f}s)")
+            # Filter out hallucinations (very short or classic noise phrases)
+            if len(text) <= 2 or text in self._HALLUCINATIONS:
                 return ""
-            if text in ("you", "the", "a", "i", "so", "and", "but", "it", "um", "uh"):
+            # Echo of the prompt itself = Whisper hallucinating on unclear audio
+            if len(text) > 40 and text in self._fix_common_errors(self._STT_PROMPT.lower()):
                 return ""
             return text
         except Exception as e:
@@ -1207,8 +1346,8 @@ class VoiceEngine:
 
     @staticmethod
     def _fix_common_errors(text: str) -> str:
-        # Normalize punctuation and commas first so words aren't glued to commas
-        text = re.sub(r'[\s,.:;!?]+', ' ', text).strip()
+        # Normalize punctuation so words aren't glued to commas (keeps decimals like 2.5 / 1,000)
+        text = re.sub(r'(?:(?<!\d)[.,]|[.,](?!\d)|[\s:;!?])+', ' ', text).strip()
         fixes = [
             # Quit / Close speech errors
             (r'\b(?:q\s*80|q\s*eighty|q\s*at|quid|quitt)\b', 'quit'),
@@ -1216,6 +1355,7 @@ class VoiceEngine:
             (r'\b(?:open\s+open)\b', 'open'),
             (r'\b(?:quit|close)\s+being\b', 'quit vs code'),
             # VS Code variations
+            (r'\b(?:versus\s*code|vs\s*cold|vs\s*court|vs\s*coat|visual\s*code)\b', 'vs code'),
             (r'\b(?:base\s*boot|b\s*is\s*good|ps\s*code|please\s*good|piece\s*code|base\s*code|bs\s*code|v\s*s\s*code|we\s*s\s*code|vis\s*code|v\s*code|this\s*code|onb\s*is\s*good)\b', 'vs code'),
             # YouTube
             (r'\b(?:you\s*two|you\s*too|you\s*tube|u\s*tube)\b', 'youtube'),
@@ -1251,7 +1391,7 @@ class VoiceEngine:
         now = time.time()
         if not force and text == self._last_spoken["text"] and now - self._last_spoken["time"] < 3.0:
             return False
-        self._last_spoken = {"text": text, "time": now}
+        self._last_spoken = {"text": text, "time": now, "end": now}
 
         # Immediately interrupt any previous speech so voices never overlap
         if self._tts_proc and self._tts_proc.poll() is None:
@@ -1276,7 +1416,8 @@ class VoiceEngine:
                     logger.error(f"TTS error: {e}")
                 finally:
                     self.is_speaking.clear()
-                    self._mute_until = time.time() + 0.25
+                    self._last_spoken["end"] = time.time()
+                    self._mute_until = time.time() + 0.35
 
         threading.Thread(target=_run, daemon=True).start()
         return True
@@ -1288,7 +1429,7 @@ class VoiceEngine:
         self.is_speaking.set()
         try:
             now = time.time()
-            self._last_spoken = {"text": text, "time": now}
+            self._last_spoken = {"text": text, "time": now, "end": now}
             subprocess.run(
                 ["say", "-v", Config.VOICE_NAME, "-r", str(Config.VOICE_RATE), text],
                 check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -1299,29 +1440,23 @@ class VoiceEngine:
             return False
         finally:
             self.is_speaking.clear()
-            self._mute_until = time.time() + 0.25
+            self._last_spoken["end"] = time.time()
+            self._mute_until = time.time() + 0.35
 
     def should_ignore(self, text: str) -> bool:
-        t   = re.sub(r'[^a-z0-9 ]+', '', text.lower()).strip()
+        """Only reject Jarvis hearing its OWN voice (speaker echo).
+        The mic loop already discards audio captured while Jarvis talks, so this is
+        a narrow safety net — it must never swallow a real repeated user command."""
+        t    = re.sub(r'[^a-z0-9 ]+', '', text.lower()).strip()
         last = re.sub(r'[^a-z0-9 ]+', '', self._last_spoken["text"].lower()).strip()
-        dt  = time.time() - self._last_spoken["time"]
+        since_end = time.time() - max(self._last_spoken.get("end", 0.0), self._last_spoken["time"])
 
-        if self.is_speaking.is_set() or time.time() < self._mute_until:
+        if not t or not last or since_end > 2.5 or len(t) < 10:
+            return False
+        if t == last:
             return True
-        if last and dt < 3.0 and (t == last or t in last or last in t):
+        if fuzz and fuzz.ratio(t, last) >= 88:
             return True
-        if last and dt < 3.0 and fuzz and fuzz.ratio(t, last) >= 70:
-            return True
-
-        _jarvis_lines = (
-            "yes sir", "ok sir", "okay sir", "sent sir", "cancelled sir",
-            "i am here sir", "task completed", "message sent boss",
-            "reply sent boss", "could not send", "opening", "playing",
-            "sleeping now", "locking screen", "goodbye",
-        )
-        if dt < 3.0 and any(t.startswith(p) for p in _jarvis_lines):
-            return True
-
         return False
 
     def route_to_confirmation(self, enable: bool):
@@ -1337,6 +1472,12 @@ class VoiceEngine:
         self._main_cb        = main_callback
         self._confirmation_cb = confirmation_callback
 
+        def _dispatch(audio: bytes):
+            if self._use_confirmation.is_set() and self._confirmation_cb:
+                self._confirmation_cb(audio)
+            else:
+                self._main_cb(audio)
+
         def mic_loop():
             pa = stream = None
             while self.is_listening:
@@ -1347,50 +1488,22 @@ class VoiceEngine:
                         rate=Config.SAMPLE_RATE, input=True,
                         frames_per_buffer=Config.CHUNK_SIZE,
                     )
-                    logger.info("🎤 Microphone active")
-                    frames = []
-                    pre_buffer = deque(maxlen=6)  # ~380ms rolling buffer before speech starts
-                    recording = speech_chunks = silence_chunks = 0
-                    noise_floor = float(Config.SILENCE_THRESHOLD) * 0.65
-                    min_chunks = max(4, int((Config.MIN_UTTERANCE_SECONDS * Config.SAMPLE_RATE) / Config.CHUNK_SIZE))
+                    logger.info(f"🎤 Microphone active ({'Silero VAD' if self.vad else 'energy'} speech detection)")
+                    seg = UtteranceSegmenter(self.vad)
+                    muted = False
 
                     while self.is_listening:
                         data = stream.read(Config.CHUNK_SIZE, exception_on_overflow=False)
                         if self.is_speaking.is_set() or time.time() < self._mute_until:
-                            frames = []; pre_buffer.clear(); recording = speech_chunks = silence_chunks = 0
+                            # Never record Jarvis's own voice
+                            if not muted:
+                                seg.reset()
+                                muted = True
                             continue
-
-                        arr  = np.frombuffer(data, dtype=np.int16)
-                        level = np.abs(arr).mean()
-                        thresh = max(float(Config.SILENCE_THRESHOLD), noise_floor * Config.NOISE_MARGIN)
-
-                        if not recording and level < thresh:
-                            noise_floor = noise_floor * Config.NOISE_FLOOR_ALPHA + level * (1 - Config.NOISE_FLOOR_ALPHA)
-                            pre_buffer.append(data)
-
-                        if level > thresh:
-                            speech_chunks += 1
-                            silence_chunks = 0
-                            if not recording and speech_chunks >= Config.MIN_SPEECH_CHUNKS:
-                                recording = True
-                                # Prepend the pre_buffer so opening syllables are never clipped
-                                frames = list(pre_buffer)
-                            if recording:
-                                frames.append(data)
-                        else:
-                            if recording:
-                                silence_chunks += 1
-                                frames.append(data)
-                                if silence_chunks >= Config.MAX_SILENCE_CHUNKS:
-                                    if len(frames) >= min_chunks:
-                                        audio = b"".join(frames)
-                                        if self._use_confirmation.is_set() and self._confirmation_cb:
-                                            self._confirmation_cb(audio)
-                                        else:
-                                            self._main_cb(audio)
-                                    frames = []; pre_buffer.clear(); recording = speech_chunks = silence_chunks = 0
-                            else:
-                                speech_chunks = max(0, speech_chunks - 1)
+                        muted = False
+                        audio = seg.feed(data)
+                        if audio:
+                            _dispatch(audio)
 
                 except Exception as e:
                     logger.error(f"Mic error: {e} — retrying in 2s")
@@ -1401,8 +1514,91 @@ class VoiceEngine:
                         if pa:     pa.terminate()
                     except Exception:
                         pass
+                    stream = pa = None
 
         threading.Thread(target=mic_loop, daemon=True, name="mic_loop").start()
+
+
+class UtteranceSegmenter:
+    """Turns a stream of 32ms int16 mic frames into complete spoken commands.
+
+    - Neural VAD (Silero) decides speech vs. noise; energy threshold is only a fallback.
+    - Rolling pre-roll buffer → the first syllable is never clipped.
+    - Hysteresis + 0.9s end-pause → natural mid-sentence pauses don't cut you off.
+    - Hard max length → background noise can never record forever.
+    - Trailing silence trimmed → Whisper doesn't hallucinate on dead air.
+    """
+
+    def __init__(self, vad: Optional["StreamingVAD"] = None):
+        self.vad = vad
+        fs = Config.CHUNK_SIZE / Config.SAMPLE_RATE
+        self.pre_roll_n   = max(4, int(Config.PRE_ROLL_SECONDS / fs))
+        self.end_silence_n = max(8, int(Config.END_SILENCE_SECONDS / fs))
+        self.max_frames   = int(Config.MAX_UTTERANCE_SECONDS / fs)
+        self.min_speech_n = max(3, int(Config.MIN_UTTERANCE_SECONDS / fs))
+        self.tail_keep_n  = int(0.3 / fs)
+        self.noise_floor  = float(Config.SILENCE_THRESHOLD) * 0.5
+        self.reset()
+
+    def reset(self):
+        self.pre = deque(maxlen=self.pre_roll_n)
+        self.trigger = deque(maxlen=6)          # ~190ms window used to confirm speech start
+        self.frames: List[bytes] = []
+        self.recording = False
+        self.speech_n = 0
+        self.silence_n = 0
+        self.last_speech_idx = 0
+        if self.vad:
+            self.vad.reset()
+
+    def _is_speech(self, data: bytes) -> bool:
+        arr = np.frombuffer(data, dtype=np.int16)
+        if self.vad:
+            p = self.vad(arr.astype(np.float32) / 32768.0)
+            return p >= (Config.VAD_END_PROB if self.recording else Config.VAD_START_PROB)
+        level = float(np.abs(arr).mean())
+        thresh = max(float(Config.SILENCE_THRESHOLD) * 0.6, self.noise_floor * Config.NOISE_MARGIN)
+        speech = level > thresh
+        if not speech and not self.recording:
+            a = Config.NOISE_FLOOR_ALPHA
+            self.noise_floor = self.noise_floor * a + level * (1 - a)
+        return speech
+
+    def feed(self, data: bytes) -> Optional[bytes]:
+        """Feed one frame. Returns the full utterance bytes when a command finishes."""
+        speech = self._is_speech(data)
+
+        if not self.recording:
+            self.pre.append(data)
+            self.trigger.append(speech)
+            if sum(self.trigger) >= 3:       # ≥ ~100ms of real speech → start recording
+                self.recording = True
+                self.frames = list(self.pre)  # include pre-roll so first word is intact
+                self.speech_n = sum(self.trigger)
+                self.silence_n = 0
+                self.last_speech_idx = len(self.frames)
+                self.trigger.clear()
+            return None
+
+        self.frames.append(data)
+        if speech:
+            self.speech_n += 1
+            self.silence_n = 0
+            self.last_speech_idx = len(self.frames)
+        else:
+            self.silence_n += 1
+
+        if self.silence_n >= self.end_silence_n or len(self.frames) >= self.max_frames:
+            out = None
+            if self.speech_n >= self.min_speech_n:
+                out = b"".join(self.frames[: self.last_speech_idx + self.tail_keep_n])
+            self.frames = []
+            self.pre.clear()
+            self.trigger.clear()
+            self.recording = False
+            self.speech_n = self.silence_n = 0
+            return out
+        return None
 
 
 # ══════════════════════════════════════════════════════════════
@@ -1774,7 +1970,7 @@ class SystemControl:
 
     @staticmethod
     def close_window(name: str = "") -> bool:
-        """Close current window/tab using Command+W (macOS Red X Button)."""
+        """Close current window/tab by clicking the macOS Red X Button (AXCloseButton) or Command+W."""
         clean_target = name.strip()
         aliases = {
             "vs code": "Visual Studio Code",
@@ -1798,13 +1994,31 @@ class SystemControl:
                 script = f'''
                 tell application "{app_name}" to activate
                 delay 0.05
-                tell application "System Events" to keystroke "w" using {{command down}}
+                tell application "System Events"
+                    try
+                        tell (first process whose frontmost is true)
+                            click (first button whose subrole is "AXCloseButton") of window 1
+                        end tell
+                    on error
+                        keystroke "w" using {{command down}}
+                    end try
+                end tell
                 '''
             else:
-                script = 'tell application "System Events" to keystroke "w" using {command down}'
+                script = '''
+                tell application "System Events"
+                    try
+                        tell (first process whose frontmost is true)
+                            click (first button whose subrole is "AXCloseButton") of window 1
+                        end tell
+                    on error
+                        keystroke "w" using {command down}
+                    end try
+                end tell
+                '''
             r = subprocess.run(["osascript", "-e", script], capture_output=True, timeout=3)
             if r.returncode == 0:
-                logger.info(f"Closed window via Command+W (Red X Button): {app_name or 'active window'}")
+                logger.info(f"Closed window via Red X Button / Command+W: {app_name or 'active window'}")
                 return True
             if pyautogui:
                 pyautogui.hotkey("command", "w")
@@ -1884,8 +2098,313 @@ class SystemControl:
         except Exception:
             return False
 
+    @staticmethod
+    def get_weather(location: str = "") -> str:
+        """Fetch live weather without requiring an API key."""
+        try:
+            loc = urllib.parse.quote(location.strip()) if location else ""
+            url = f"https://wttr.in/{loc}?format=%C,+%t" if loc else "https://wttr.in/?format=%C,+%t"
+            req = urllib.request.Request(url, headers={"User-Agent": "curl/7.68.0"})
+            with urllib.request.urlopen(req, timeout=3.5) as resp:
+                data = resp.read().decode('utf-8').strip()
+                if data and not data.startswith("<"):
+                    prefix = f"In {location.strip()}, it's " if location else "Current weather is "
+                    return f"{prefix}{data}, Boss."
+        except Exception as e:
+            logger.warning(f"Weather lookup fallback: {e}")
+        return "Could not retrieve live weather right now, Boss."
+
+    @staticmethod
+    def get_disk_space() -> str:
+        """Check available disk space on the primary storage drive."""
+        try:
+            r = subprocess.run(["df", "-h", "/"], capture_output=True, text=True, timeout=2)
+            lines = r.stdout.strip().split("\n")
+            if len(lines) >= 2:
+                parts = lines[1].split()
+                free = parts[3]
+                total = parts[1]
+                return f"You have {free} free storage out of {total}, Boss."
+        except Exception:
+            pass
+        return "Could not read disk space, Boss."
+
+    @staticmethod
+    def get_wifi_status() -> str:
+        """Check current Wi-Fi network connection."""
+        try:
+            r = subprocess.run(["networksetup", "-getairportnetwork", "en0"], capture_output=True, text=True, timeout=2)
+            out = r.stdout.strip()
+            if "Current Wi-Fi Network:" in out:
+                net = out.split("Current Wi-Fi Network:")[-1].strip()
+                return f"Connected to Wi-Fi network: {net}, Boss."
+            elif "You are not associated" in out:
+                return "Wi-Fi is currently disconnected, Boss."
+            return out or "Wi-Fi status unknown."
+        except Exception:
+            return "Could not check Wi-Fi, Boss."
+
+    @staticmethod
+    def read_clipboard() -> str:
+        """Read the contents of the macOS clipboard aloud."""
+        try:
+            r = subprocess.run(["pbpaste"], capture_output=True, text=True, timeout=2)
+            content = r.stdout.strip()
+            if not content:
+                return "Your clipboard is empty, Boss."
+            if len(content) > 180:
+                return f"Clipboard has: {content[:180]}... and more."
+            return f"Clipboard content: {content}"
+        except Exception:
+            return "Could not read clipboard, Boss."
+
+    @staticmethod
+    def calculate(text: str) -> str:
+        """Fast offline calculation evaluator."""
+        t = text.lower()
+        t = re.sub(r'(\d+(?:\.\d+)?)\s*(?:percent|%)\s+of\s+(\d+(?:\.\d+)?)', r'(\1 * 0.01 * \2)', t)
+        t = t.replace('times', '*').replace('multiplied by', '*').replace(' x ', ' * ')
+        t = t.replace('divided by', '/').replace('over', '/')
+        t = t.replace('plus', '+')
+        t = t.replace('minus', '-')
+        clean = re.sub(r'[^0-9\.\+\-\*\/\(\)\s]', '', t).strip()
+        if clean and all(c in '0123456789.+-*/() ' for c in clean):
+            try:
+                res = eval(clean, {'__builtins__': None}, {})
+                if isinstance(res, float) and res.is_integer():
+                    res = int(res)
+                elif isinstance(res, float):
+                    res = round(res, 2)
+                return f"The answer is {res}, Boss."
+            except Exception:
+                pass
+        return ""
+
+    @staticmethod
+    def new_tab() -> bool:
+        """Open a new tab (Command+T)."""
+        return subprocess.run(["osascript", "-e", 'tell application "System Events" to keystroke "t" using {command down}'], check=False, timeout=2).returncode == 0
+
+    @staticmethod
+    def reopen_tab() -> bool:
+        """Reopen last closed tab (Command+Shift+T)."""
+        return subprocess.run(["osascript", "-e", 'tell application "System Events" to keystroke "t" using {command down, shift down}'], check=False, timeout=2).returncode == 0
+
+    @staticmethod
+    def next_tab() -> bool:
+        """Switch to next tab."""
+        return subprocess.run(["osascript", "-e", 'tell application "System Events" to keystroke "]" using {command down, shift down}'], check=False, timeout=2).returncode == 0
+
+    @staticmethod
+    def prev_tab() -> bool:
+        """Switch to previous tab."""
+        return subprocess.run(["osascript", "-e", 'tell application "System Events" to keystroke "[" using {command down, shift down}'], check=False, timeout=2).returncode == 0
+
+    @staticmethod
+    def refresh_page() -> bool:
+        """Reload active page (Command+R)."""
+        return subprocess.run(["osascript", "-e", 'tell application "System Events" to keystroke "r" using {command down}'], check=False, timeout=2).returncode == 0
+
+    @staticmethod
+    def switch_app() -> bool:
+        """Switch between open apps (Command+Tab)."""
+        return subprocess.run(["osascript", "-e", 'tell application "System Events" to key code 48 using {command down}'], check=False, timeout=2).returncode == 0
+
+    @staticmethod
+    def scroll_down(amount: int = 6) -> bool:
+        """Scroll active screen down."""
+        try:
+            if pyautogui:
+                pyautogui.scroll(-amount)
+                return True
+        except Exception:
+            pass
+        return subprocess.run(["osascript", "-e", 'tell application "System Events" to key code 121'], check=False, timeout=2).returncode == 0
+
+    @staticmethod
+    def scroll_up(amount: int = 6) -> bool:
+        """Scroll active screen up."""
+        try:
+            if pyautogui:
+                pyautogui.scroll(amount)
+                return True
+        except Exception:
+            pass
+        return subprocess.run(["osascript", "-e", 'tell application "System Events" to key code 116'], check=False, timeout=2).returncode == 0
+
     # Backwards compatibility alias
     close_app = quit_app
+
+
+# ══════════════════════════════════════════════════════════════
+#              HUMAN DAILY TOOLS (Notes, Todos, Timers)
+# ══════════════════════════════════════════════════════════════
+
+class HumanDailyTools:
+    """Manages everyday human productivity: Quick Notes, To-Dos, Timers, and Inspiration."""
+    DATA_PATH = "memory/daily_tools.json"
+
+    _JOKES = [
+        "Why do programmers prefer dark mode? Because light attracts bugs!",
+        "There are 10 types of people in the world: those who understand binary, and those who don't.",
+        "A SQL query walks into a bar, walks up to two tables and asks: 'Can I join you?'",
+        "Why did the developer go broke? Because he used up all his cache!",
+        "An SEO expert walks into a bar, bars, pub, tavern, public house, Irish pub, drinks, beer, wine, liquor...",
+    ]
+
+    _QUOTES = [
+        "The best way to predict the future is to invent it. — Alan Kay",
+        "Simplicity is prerequisite for reliability. — Edsger W. Dijkstra",
+        "Focus on being productive instead of busy. — Tim Ferriss",
+        "It always seems impossible until it's done. — Nelson Mandela",
+        "Stay hungry, stay foolish. — Steve Jobs",
+    ]
+
+    def __init__(self, voice_engine=None):
+        self.voice = voice_engine
+        self._active_timers: Dict[int, threading.Timer] = {}
+        self._timer_counter = 0
+        self._lock = threading.Lock()
+        self._init_file()
+
+    def _init_file(self):
+        os.makedirs("memory", exist_ok=True)
+        if not os.path.exists(self.DATA_PATH):
+            try:
+                with open(self.DATA_PATH, "w", encoding="utf-8") as f:
+                    json.dump({"notes": [], "todos": []}, f, indent=2)
+            except Exception:
+                pass
+
+    def _load_data(self) -> Dict[str, List[str]]:
+        self._init_file()
+        try:
+            with open(self.DATA_PATH, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {"notes": [], "todos": []}
+
+    def _save_data(self, data: Dict[str, List[str]]):
+        try:
+            with open(self.DATA_PATH, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+        except Exception as e:
+            logger.error(f"Error saving daily data: {e}")
+
+    def add_note(self, text: str) -> str:
+        clean = text.strip()
+        if not clean:
+            return "What would you like me to note down, Boss?"
+        data = self._load_data()
+        data.setdefault("notes", []).append(clean)
+        self._save_data(data)
+        return f"Note saved: {clean}, Boss."
+
+    def get_notes(self) -> str:
+        data = self._load_data()
+        notes = data.get("notes", [])
+        if not notes:
+            return "You have no notes saved right now, Boss."
+        numbered = ". ".join(f"{i+1}, {n}" for i, n in enumerate(notes[-5:]))
+        return f"You have {len(notes)} note{'s' if len(notes)!=1 else ''}: {numbered}."
+
+    def clear_notes(self) -> str:
+        data = self._load_data()
+        data["notes"] = []
+        self._save_data(data)
+        return "All notes cleared, Boss."
+
+    def add_todo(self, text: str) -> str:
+        clean = text.strip()
+        if not clean:
+            return "What task should I add to your to-do list, Boss?"
+        data = self._load_data()
+        data.setdefault("todos", []).append(clean)
+        self._save_data(data)
+        return f"Added to your to-do list: {clean}, Boss."
+
+    def get_todos(self) -> str:
+        data = self._load_data()
+        todos = data.get("todos", [])
+        if not todos:
+            return "Your to-do list is completely empty, Boss. Great job!"
+        numbered = ". ".join(f"{i+1}, {t}" for i, t in enumerate(todos[-6:]))
+        return f"You have {len(todos)} item{'s' if len(todos)!=1 else ''} on your to-do list: {numbered}."
+
+    def clear_todos(self) -> str:
+        data = self._load_data()
+        data["todos"] = []
+        self._save_data(data)
+        return "Your to-do list has been cleared, Boss."
+
+    def set_timer(self, text: str) -> str:
+        """Parse natural duration and launch a background speech timer."""
+        words = {"a": "1", "an": "1", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
+                 "six": "6", "seven": "7", "eight": "8", "nine": "9", "ten": "10", "fifteen": "15",
+                 "twenty": "20", "thirty": "30", "forty": "40", "forty five": "45", "fifty": "50",
+                 "sixty": "60", "half an": "0.5", "half a": "0.5"}
+        low = text.lower()
+        for w in sorted(words, key=len, reverse=True):
+            low = re.sub(rf'\b{w}\s+(?=(?:hour|minute|min|second|sec))', words[w] + " ", low)
+        # Find hours / minutes / seconds
+        hr_m  = re.search(r'(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h\b)', low)
+        sec_m = re.search(r'(\d+)\s*(?:second|sec|s\b)', low)
+        min_m = re.search(r'(\d+(?:\.\d+)?)\s*(?:minute|min|m\b)', low)
+
+        total_secs = 0
+        if hr_m:
+            total_secs += int(float(hr_m.group(1)) * 3600)
+        if sec_m:
+            total_secs += int(sec_m.group(1))
+        if min_m:
+            total_secs += int(float(min_m.group(1)) * 60)
+
+        # Fallback raw digit check (e.g. "timer 5")
+        if total_secs == 0:
+            digit_m = re.search(r'\b(\d+)\b', low)
+            if digit_m:
+                total_secs = int(digit_m.group(1)) * 60
+
+        if total_secs <= 0:
+            return "How long should I set the timer for, Boss?"
+
+        def _alarm():
+            msg = f"Boss! Your timer for {total_secs // 60 if total_secs >= 60 else total_secs} {'minutes' if total_secs >= 60 else 'seconds'} is up!"
+            logger.info(f"⏰ TIMER FINISHED: {msg}")
+            if self.voice:
+                self.voice.speak(msg)
+            try:
+                subprocess.run(["osascript", "-e", f'display notification "{msg}" with title "Jarvis Timer" sound name "Glass"'], check=False)
+            except Exception:
+                pass
+
+        t = threading.Timer(total_secs, _alarm)
+        t.daemon = True
+        with self._lock:
+            self._timer_counter += 1
+            t_id = self._timer_counter
+            self._active_timers[t_id] = t
+            t.start()
+
+        label = f"{total_secs // 60} minute{'s' if (total_secs // 60) != 1 else ''}" if total_secs >= 60 else f"{total_secs} seconds"
+        return f"Timer set for {label}, Boss."
+
+    def cancel_timer(self) -> str:
+        with self._lock:
+            count = len(self._active_timers)
+            for t in self._active_timers.values():
+                try: t.cancel()
+                except Exception: pass
+            self._active_timers.clear()
+        return f"Cancelled {count} active timer{'s' if count != 1 else ''}, Boss." if count else "No active timers right now, Boss."
+
+    @classmethod
+    def get_joke(cls) -> str:
+        return random.choice(cls._JOKES)
+
+    @classmethod
+    def get_quote(cls) -> str:
+        return random.choice(cls._QUOTES)
 
 
 # ══════════════════════════════════════════════════════════════
@@ -2079,6 +2598,7 @@ class CommandProcessor:
         self.monitor         = message_monitor
         self.proactive       = proactive
         self.sys             = SystemControl()
+        self.daily           = HumanDailyTools(voice)
         self.music           = MusicPlayer()
         self.messenger       = SmartMessenger()
         self.confirm_queue   = queue.Queue()
@@ -2229,6 +2749,51 @@ class CommandProcessor:
             self._handle_cancel_task(intent)
         elif a == "list_tasks":
             self._handle_list_tasks()
+        # ── Daily human tools ────────────────────────────────
+        elif a == "weather":
+            self.voice.speak(self.sys.get_weather(intent.query))
+        elif a == "disk_space":
+            self.voice.speak(self.sys.get_disk_space())
+        elif a == "wifi_status":
+            self.voice.speak(self.sys.get_wifi_status())
+        elif a == "clipboard":
+            self.voice.speak(self.sys.read_clipboard())
+        elif a == "calculate":
+            answer = self.sys.calculate(intent.query or raw)
+            if answer:
+                self.voice.speak(answer)
+            else:
+                self._handle_chat(raw, intent)
+        elif a == "add_note":
+            self.voice.speak(self.daily.add_note(intent.query))
+        elif a == "read_notes":
+            self.voice.speak(self.daily.get_notes())
+        elif a == "clear_notes":
+            self.voice.speak(self.daily.clear_notes())
+        elif a == "add_todo":
+            self.voice.speak(self.daily.add_todo(intent.query))
+        elif a == "read_todos":
+            self.voice.speak(self.daily.get_todos())
+        elif a == "clear_todos":
+            self.voice.speak(self.daily.clear_todos())
+        elif a == "set_timer":
+            self.voice.speak(self.daily.set_timer(intent.query or raw))
+        elif a == "cancel_timer":
+            self.voice.speak(self.daily.cancel_timer())
+        elif a == "joke":
+            self.voice.speak(self.daily.get_joke())
+        elif a == "quote":
+            self.voice.speak(self.daily.get_quote())
+        # ── Browser tabs & navigation ────────────────────────
+        elif a in ("new_tab", "reopen_tab", "next_tab", "prev_tab", "refresh_page",
+                   "switch_app", "scroll_down", "scroll_up"):
+            getattr(self.sys, a)()
+            self.voice.speak({
+                "new_tab": "New tab, Boss.", "reopen_tab": "Tab reopened, Boss.",
+                "next_tab": "Next tab.", "prev_tab": "Previous tab.",
+                "refresh_page": "Refreshed, Boss.", "switch_app": "Switched app.",
+                "scroll_down": "Scrolling down.", "scroll_up": "Scrolling up.",
+            }[a])
         else:
             self._handle_chat(raw, intent)
 
@@ -2958,6 +3523,8 @@ class Jarvis:
         self.main_queue   = queue.Queue()
         self.active_mode  = False
         self.active_since = 0.0
+        self._pending_text = ""     # first half of a command split by a pause
+        self._pending_time = 0.0
 
         # ── Menu bar callbacks ────────────────────────────────
         if self._use_menubar:
@@ -3027,6 +3594,10 @@ class Jarvis:
                 try:
                     audio = self.main_queue.get(timeout=1)
                 except queue.Empty:
+                    # User paused after a half command and never continued → run what we have
+                    if self._pending_text and (time.time() - self._pending_time) > 2.5:
+                        pending, self._pending_text = self._pending_text, ""
+                        self._handle_text(pending)
                     if self.active_mode and (time.time() - self.active_since) > Config.SESSION_TIMEOUT:
                         self.active_mode = False
                         self.gui.set_status("IDLE")
@@ -3047,45 +3618,75 @@ class Jarvis:
                     self.gui.set_status("LISTENING" if self.active_mode else "IDLE")
                     continue
 
-                self.gui.log_message(text, "USER")
-                self.last_activity = time.time()
-
-                has_wake = self._has_wake_word(text)
-                cmd = self._strip_wake(text) if has_wake else text
-
-                # If user only said the wake word ("Jarvis")
-                if has_wake and not cmd:
-                    self.active_mode = True
-                    self.active_since = time.time()
-                    self.voice.speak_sync("Yes Boss.")
+                # ── Merge a sentence split by a natural pause ("open ..." + "youtube") ──
+                if self._pending_text and (time.time() - self._pending_time) < 6.0:
+                    text = f"{self._pending_text} {text}".strip()
+                self._pending_text = ""
+                if self._is_incomplete(text):
+                    self._pending_text = text
+                    self._pending_time = time.time()
+                    logger.info(f"⏳ Waiting for rest of command: '{text} …'")
                     self.gui.set_status("LISTENING")
                     continue
 
-                # If already in active conversation or user addressed Jarvis by name
-                if self.active_mode or has_wake:
-                    self.active_mode = True
-                    self.active_since = time.time()
-                    self.gui.set_status("ACTIVE")
-                    self.processor.process(cmd or text)
-                    self.gui.set_status("LISTENING")
-                else:
-                    # Not in active mode and no wake word: check if it's an actionable command
-                    # (e.g. "close vs code", "quit vs code", "open youtube", "mute", "what time is it")
-                    intent = self.intent_parser.parse(cmd)
-                    if intent.action != "chat":
-                        self.active_mode = True
-                        self.active_since = time.time()
-                        self.gui.set_status("ACTIVE")
-                        self.processor.process(cmd)
-                        self.gui.set_status("LISTENING")
-                    else:
-                        # Non-command conversational background chatter without wake word → ignore safely
-                        logger.debug(f"Ignoring background conversation: {text}")
-                        self.gui.set_status("IDLE")
+                self._handle_text(text)
 
             except Exception as e:
                 logger.error(f"Main loop error: {e}", exc_info=True)
                 time.sleep(0.5)
+
+    # Words a command can't end on — the user paused mid-sentence
+    _DANGLING = {
+        "open", "launch", "start", "close", "quit", "exit", "kill", "play", "search",
+        "google", "find", "set", "message", "text", "send", "tell", "remind", "add",
+        "for", "to", "the", "a", "an", "and", "of", "on", "in", "with", "about", "my",
+        "turn", "switch", "go", "what", "whats", "what's", "how", "is", "me", "take", "note",
+    }
+
+    def _is_incomplete(self, text: str) -> bool:
+        words = re.sub(r'[^a-z0-9\' ]', ' ', text.lower()).split()
+        words = [w for w in words if w not in ("jarvis", "please", "um", "uh")]
+        if not words:
+            return False
+        return words[-1] in self._DANGLING and len(words) <= 6
+
+    def _handle_text(self, text: str):
+        """Route one complete, transcribed user utterance."""
+        self.gui.log_message(text, "USER")
+        self.last_activity = time.time()
+
+        has_wake = self._has_wake_word(text)
+        cmd = self._strip_wake(text) if has_wake else text
+
+        # If user only said the wake word ("Jarvis")
+        if has_wake and not cmd:
+            self.active_mode = True
+            self.active_since = time.time()
+            self.voice.speak_sync("Yes Boss.")
+            self.gui.set_status("LISTENING")
+            return
+
+        # If already in active conversation or user addressed Jarvis by name
+        if self.active_mode or has_wake:
+            self.active_mode = True
+            self.active_since = time.time()
+            self.gui.set_status("ACTIVE")
+            self.processor.process(cmd or text)
+            self.gui.set_status("LISTENING")
+        else:
+            # Not in active mode and no wake word: check if it's an actionable command
+            # (e.g. "close vs code", "quit vs code", "open youtube", "mute", "what time is it")
+            intent = self.intent_parser.parse(cmd)
+            if intent.action != "chat":
+                self.active_mode = True
+                self.active_since = time.time()
+                self.gui.set_status("ACTIVE")
+                self.processor.process(cmd)
+                self.gui.set_status("LISTENING")
+            else:
+                # Non-command conversational background chatter without wake word → ignore safely
+                logger.debug(f"Ignoring background conversation: {text}")
+                self.gui.set_status("IDLE")
 
     def _has_wake_word(self, text: str) -> bool:
         t = re.sub(r'[^a-z0-9 ]', ' ', text.lower())
