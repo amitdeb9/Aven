@@ -836,15 +836,17 @@ class IntentParser:
                 return Intent(action="close_window", app_name="", query=target, raw=text)
             return Intent(action="close_window", app_name=target, query=target, raw=text)
 
-        # ── 0. Discord Voice, Mic, Channels & WhatsApp/Telegram Calls ──
-        # Cut / End Call (WhatsApp, Telegram, Discord)
+        # ── 0. Discord Voice, Mic, Channels & WhatsApp/Telegram/Meet Calls ──
+        # Cut / End Call (WhatsApp, Telegram, Discord, Google Meet)
         cut_m = re.search(
-            r'^(?:cut|end|hang\s+up|disconnect|drop|stop)\s+(?:the\s+|my\s+)?(?:(whatsapp|telegram|discord)\s+)?(?:voice\s+|video\s+)?calls?(?:\s+(?:on|in|from)\s+(whatsapp|telegram|discord))?$'
-            r'|^hang\s+up(?:\s+(?:on|in)\s+(whatsapp|telegram|discord))?$',
+            r'^(?:cut|end|hang\s+up|disconnect|drop|stop|leave)\s+(?:the\s+|my\s+)?(?:(whatsapp|telegram|discord|google\s+meet|meet)\s+)?(?:voice\s+|video\s+)?calls?(?:\s+(?:on|in|from)\s+(whatsapp|telegram|discord|google\s+meet|meet))?$'
+            r'|^(?:hang\s+up|leave\s+meet|leave\s+google\s+meet)(?:\s+(?:on|in)\s+(whatsapp|telegram|discord|google\s+meet|meet))?$',
             t_clean
         )
         if cut_m:
             plat = (cut_m.group(1) or cut_m.group(2) or cut_m.group(3) or "").strip()
+            if not plat and "meet" in t_clean:
+                plat = "meet"
             return Intent(action="cut_call", platform=plat, raw=text)
 
         # Discord Join Voice
@@ -865,23 +867,37 @@ class IntentParser:
         ):
             return Intent(action="discord_leave_voice", raw=text)
 
-        # Discord Unmute Mic (checked BEFORE mute)
-        if re.search(
-            r'^(?:unmute|un\s+mute)\s+(?:my\s+|the\s+)?(?:mic|microphone|mice|mike|voice|discord)(?:\s+(?:on|in)\s+discord)?$'
-            r'|^discord\s+(?:unmute|un\s+mute)(?:\s+(?:mic|microphone|mice|mike))?$'
-            r'|^(?:unmute|un\s+mute)\s+(?:on|in)\s+discord$',
+        # Unmute Mic on Discord / Meet / WhatsApp / Telegram (checked BEFORE mute)
+        unmute_m = re.search(
+            r'^(?:unmute|un\s+mute)\s+(?:my\s+|the\s+)?(?:mic|microphone|mice|mike|voice|discord|whatsapp|telegram|google\s+meet|meet)(?:\s+(?:on|in|from)\s+(discord|whatsapp|telegram|google\s+meet|meet))?$'
+            r'|^(discord|whatsapp|telegram|google\s+meet|meet)\s+(?:unmute|un\s+mute)(?:\s+(?:mic|microphone|mice|mike))?$'
+            r'|^(?:unmute|un\s+mute)\s+(?:on|in|from)\s+(discord|whatsapp|telegram|google\s+meet|meet)$',
             t_clean
-        ):
-            return Intent(action="discord_unmute", raw=text)
+        )
+        if unmute_m:
+            plat = (unmute_m.group(1) or unmute_m.group(2) or unmute_m.group(3) or "").strip()
+            if not plat:
+                for p in ("discord", "whatsapp", "telegram", "google meet", "meet"):
+                    if p in t_clean:
+                        plat = p
+                        break
+            return Intent(action="discord_unmute", platform=plat, raw=text)
 
-        # Discord Mute Mic
-        if re.search(
-            r'^mute\s+(?:my\s+|the\s+)?(?:mic|microphone|mice|mike|discord)(?:\s+(?:on|in)\s+discord)?$'
-            r'|^discord\s+mute(?:\s+(?:mic|microphone|mice|mike))?$'
-            r'|^mute\s+(?:on|in)\s+discord$',
+        # Mute Mic on Discord / Meet / WhatsApp / Telegram
+        mute_m = re.search(
+            r'^mute\s+(?:my\s+|the\s+)?(?:mic|microphone|mice|mike|discord|whatsapp|telegram|google\s+meet|meet)(?:\s+(?:on|in|from)\s+(discord|whatsapp|telegram|google\s+meet|meet))?$'
+            r'|^(discord|whatsapp|telegram|google\s+meet|meet)\s+mute(?:\s+(?:mic|microphone|mice|mike))?$'
+            r'|^mute\s+(?:on|in|from)\s+(discord|whatsapp|telegram|google\s+meet|meet)$',
             t_clean
-        ):
-            return Intent(action="discord_mute", raw=text)
+        )
+        if mute_m:
+            plat = (mute_m.group(1) or mute_m.group(2) or mute_m.group(3) or "").strip()
+            if not plat:
+                for p in ("discord", "whatsapp", "telegram", "google meet", "meet"):
+                    if p in t_clean:
+                        plat = p
+                        break
+            return Intent(action="discord_mute", platform=plat, raw=text)
 
         # Discord Deafen / Undeafen
         if re.search(r'^(?:undeafen|un\s+deafen)(?:\s+(?:on\s+|in\s+)?discord)?$|^discord\s+(?:undeafen|un\s+deafen)$', t_clean):
@@ -1680,7 +1696,7 @@ class VoiceEngine:
             # YouTube
             (r'\b(?:you\s*two|you\s*too|you\s*tube|u\s*tube)\b', 'youtube'),
             # Jarvis
-            (r'\b(?:job\s*is|job\s*ish|jar\s*wish|jar\s*vis|values|service|sarvis|charvis|harvey|jervis|zarvis|tarvis|javis|jar\s*bes|travis|davids)\b', 'jarvis'),
+            (r'\b(?:job\s*is|job\s*ish|jar\s*wish|jar\s*vis|values|service|sarvis|charvis|harvey|jervis|zarvis|tarvis|javis|jaevis|jar\s*bes|travis|davids)\b', 'jarvis'),
             (r'^practice\s+(?=(?:open|close|quit|search|play|run|click|read|create|delete|find|set|what|mute|unmute)\b)', 'jarvis '),
             (r'^(?:jarvis\s+)?search\s+(?:in|on)\s+(youtube|facebook|google|browser)\s+open$', r'open \1'),
             # Common apps & actions
@@ -1689,8 +1705,9 @@ class VoiceEngine:
             (r'\b(?:crome|google\s*crome|chrom)\b', 'chrome'),
             (r'\b(?:termeenal|tar\s*minal|terminel)\b', 'terminal'),
             (r'\b(?:worship|what\s*sap|watts\s*app|what\'?s\s*app|whatasapp|what\s*s\s*up\s*(?=(?:call|message)))\b', 'whatsapp'),
-            (r'\b(?:telecom|intel\s*gam|tele\s*gram|teli\s*gram)\b', 'telegram'),
-            (r'\b(?:dis\s*coard|dis\s*cord|this\s*cord|disc\s*cord|this\s*card|the\s*cord)\b', 'discord'),
+            (r'\b(?:telecom|intel\s*gam|tele\s*gram|teli\s*gram|\btg\b)\b', 'telegram'),
+            (r'\b(?:google\s+meat|g\s+meet)\b', 'google meet'),
+            (r'\b(?:dis\s*coard|dis\s*cord|this\s*cord|disc\s*cord|this\s*card|the\s*cord|discoard)\b', 'discord'),
             (r'\b(?:join\s+(?:vois|boys|boy|void|voic))\b', 'join voice'),
             (r'\b(?:(?:leave|live|leaf)\s+(?:vois|voice|boys|void))\b', 'leave voice'),
             (r'\b(?:un\s*mute|on\s*mute)\s+(?:mice|mike|mic|my\s+mic)\b', 'unmute mic'),
@@ -3329,11 +3346,11 @@ class CommandProcessor:
             self.gui.log_message(f"📴 {msg}", "JARVIS")
             self.voice.speak(msg)
         elif a == "discord_mute" and DiscordAndCallAgent:
-            _, msg = DiscordAndCallAgent.set_discord_mute(True)
+            _, msg = DiscordAndCallAgent.set_any_call_mute(True, intent.platform)
             self.gui.log_message(f"🔇 {msg}", "JARVIS")
             self.voice.speak(msg)
         elif a == "discord_unmute" and DiscordAndCallAgent:
-            _, msg = DiscordAndCallAgent.set_discord_mute(False)
+            _, msg = DiscordAndCallAgent.set_any_call_mute(False, intent.platform)
             self.gui.log_message(f"🎙️ {msg}", "JARVIS")
             self.voice.speak(msg)
         elif a == "discord_deafen" and DiscordAndCallAgent:
@@ -4234,6 +4251,9 @@ class Jarvis:
                     self.gui.set_status("IDLE")
                     continue
 
+                # ── AUTO-MUTE ACTIVE CALLS IMMEDIATELY WHEN "JARVIS" IS CALLED ──
+                self._auto_mute_calls_if_needed(text)
+
                 if self._is_incomplete(text):
                     self._pending_text = text
                     self._pending_time = time.time()
@@ -4246,6 +4266,28 @@ class Jarvis:
             except Exception as e:
                 logger.error(f"Main loop error: {e}", exc_info=True)
                 time.sleep(0.5)
+
+    def _auto_mute_calls_if_needed(self, text: str):
+        """
+        If the user is on a call in Discord, Telegram, WhatsApp, or Google Meet with their
+        mic ON and calls Jarvis, immediately mute their call mic before Jarvis answers.
+        """
+        if not DiscordAndCallAgent:
+            return
+        t_low = text.lower()
+        # Do not auto-mute if the user is explicitly asking to unmute
+        if "unmute" in t_low or "un mute" in t_low:
+            return
+        now = time.time()
+        if (now - getattr(self, "_last_auto_mute_ts", 0.0)) < 2.0:
+            return
+        self._last_auto_mute_ts = now
+        try:
+            muted_apps = DiscordAndCallAgent.auto_mute_all_active_calls()
+            if muted_apps:
+                self.gui.log_message(f"🔇 Auto-muted {', '.join(muted_apps)} mic for Jarvis", "SYS")
+        except Exception as e:
+            logger.debug(f"Auto-mute on wake error: {e}")
 
     # Action verbs are only incomplete when 1-2 words ("open", "youtube search")
     _DANGLING_VERBS = {
@@ -4279,6 +4321,9 @@ class Jarvis:
             logger.info(f"🤫 Ignored (no 'Jarvis' wake word): '{text}'")
             self.gui.set_status("IDLE")
             return
+
+        # Ensure active call mics (Discord, Telegram, WhatsApp, Google Meet) are muted before answering
+        self._auto_mute_calls_if_needed(text)
 
         self.gui.log_message(text, "USER")
         self.last_activity = time.time()

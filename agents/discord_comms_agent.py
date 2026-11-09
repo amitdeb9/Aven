@@ -296,15 +296,14 @@ class DiscordAndCallAgent:
         If mute is False -> ensures mic is unmuted.
         If mute is None -> toggles mute.
         """
-        if not cls._activate_app("Discord", wait_sec=0.18):
-            return False, "Could not activate Discord, Boss."
-
-        bounds = cls._get_window_bounds("Discord")
-        if bounds and mute is not None:
-            current_muted = cls._is_discord_mic_muted(bounds)
+        if mute is not None:
+            _, current_muted = cls._get_discord_voice_and_mute_state()
             if current_muted is not None and current_muted == mute:
                 state_str = "already muted" if mute else "already unmuted"
                 return True, f"Discord mic is {state_str}, Boss."
+
+        if not cls._activate_app("Discord", wait_sec=0.12):
+            return False, "Could not activate Discord, Boss."
 
         # Toggle via Discord's native macOS shortcut Command + Shift + M
         script = '''
@@ -601,10 +600,378 @@ class DiscordAndCallAgent:
             if cls._click_red_end_call_button_in_window(app):
                 return True, f"Ended the {app} call, Boss."
 
-        # 3. If no WhatsApp/Telegram call matched (or Discord is active), disconnect Discord voice
+        # 3. If Google Meet is requested or open, click Leave Call in Google Meet
+        if plat in ("meet", "google meet") or not plat:
+            ok_meet, msg_meet = cls.leave_google_meet()
+            if ok_meet:
+                return True, msg_meet
+
+        # 4. If no WhatsApp/Telegram/Meet call matched (or Discord is active), disconnect Discord voice
         if not plat and cls._get_window_bounds("Discord"):
             ok, msg = cls.leave_discord_voice()
             if ok:
                 return True, msg
 
         return False, "Couldn't find an active call to end, Boss."
+
+    # ── Fast Window ID Lookup & Background Call Auto-Mute ─────
+
+    _WINID_BIN = "/tmp/jarvis_winid"
+
+    @classmethod
+    def _ensure_winid_helper(cls) -> bool:
+        if os.path.exists(cls._WINID_BIN) and os.access(cls._WINID_BIN, os.X_OK):
+            return True
+        src = """
+#import <Foundation/Foundation.h>
+#import <CoreGraphics/CoreGraphics.h>
+int main(int argc, const char * argv[]) {
+    @autoreleasepool {
+        NSString *target = argc > 1 ? [NSString stringWithUTF8String:argv[1]] : @"Discord";
+        CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID);
+        for (NSDictionary *info in (__bridge NSArray *)list) {
+            NSString *owner = info[(id)kCGWindowOwnerName];
+            NSNumber *layer = info[(id)kCGWindowLayer];
+            NSDictionary *bounds = info[(id)kCGWindowBounds];
+            NSNumber *w = bounds[@"Width"], *h = bounds[@"Height"];
+            if ([owner isEqualToString:target] && [layer intValue] == 0 && [w intValue] > 200 && [h intValue] > 200) {
+                printf("%d,%d,%d,%d,%d\\n", [info[(id)kCGWindowNumber] intValue],
+                       [bounds[@"X"] intValue], [bounds[@"Y"] intValue], [w intValue], [h intValue]);
+                CFRelease(list);
+                return 0;
+            }
+        }
+        if (list) CFRelease(list);
+    }
+    return 1;
+}
+"""
+        try:
+            src_path = "/tmp/jarvis_winid.m"
+            with open(src_path, "w") as f:
+                f.write(src)
+            subprocess.run(
+                ["clang", "-O2", "-fobjc-arc", "-framework", "Foundation", "-framework", "CoreGraphics",
+                 src_path, "-o", cls._WINID_BIN],
+                check=True, capture_output=True, timeout=5
+            )
+            return True
+        except Exception as e:
+            logger.debug(f"winid helper build error: {e}")
+            return False
+
+    @classmethod
+    def _get_window_id_and_bounds(cls, app_name: str) -> Optional[Tuple[int, int, int, int, int]]:
+        """Return (wid, x, y, w, h) for app_name in <10ms using CoreGraphics."""
+        if not cls._ensure_winid_helper():
+            return None
+        try:
+            r = subprocess.run([cls._WINID_BIN, app_name], capture_output=True, text=True, timeout=1.0)
+            if r.returncode == 0 and "," in r.stdout:
+                parts = [int(x.strip()) for x in r.stdout.strip().split(",")]
+                if len(parts) == 5:
+                    return (parts[0], parts[1], parts[2], parts[3], parts[4])
+        except Exception:
+            pass
+        return None
+
+    @classmethod
+    def _get_discord_voice_and_mute_state(cls) -> Tuple[bool, Optional[bool]]:
+        """
+        Inspect Discord's window buffer directly via WindowServer (screencapture -x -l <wid>),
+        even if Discord is behind other windows!
+        Returns (in_voice: bool, is_muted: Optional[bool]).
+        """
+        info = cls._get_window_id_and_bounds("Discord")
+        if not info:
+            return False, None
+        wid, wx, wy, ww, wh = info
+        path = "/tmp/jarvis_discord_bg.png"
+        try:
+            r = subprocess.run(["screencapture", "-x", "-l", str(wid), path], capture_output=True, timeout=1.5)
+            if r.returncode != 0 or not os.path.exists(path):
+                return False, None
+            im = Image.open(path).convert("RGB")
+            # screencapture -l adds symmetric shadow around the window (2x retina on macOS)
+            scale = 2 if im.width > ww * 1.5 else 1
+            shadow_x = max(0, (im.width - ww * scale) // 2)
+            # Top shadow is 36px in 2x retina (18px in 1x)
+            shadow_top = 18 * scale
+            w_bottom = shadow_top + wh * scale
+
+            # 1. Check "Voice Connected" green pixels in bottom-left voice panel (dx=35..200, dy=120..165)
+            voice_crop = im.crop((
+                shadow_x + 35 * scale,
+                max(0, w_bottom - 165 * scale),
+                min(im.width, shadow_x + 200 * scale),
+                min(im.height, w_bottom - 120 * scale),
+            ))
+            green_count = 0
+            for rv, gv, bv in voice_crop.getdata():
+                if gv > 125 and (gv - rv) > 32 and (gv - bv) > 18:
+                    green_count += 1
+            in_voice = green_count >= 25
+
+            # 2. Check red slash on Mute icon at (dx=168, dy=37)
+            dx, dy = cls.DISCORD_MUTE_OFFSET
+            mx = shadow_x + dx * scale
+            my = w_bottom - dy * scale
+            rad = 12 * scale
+            mute_crop = im.crop((max(0, mx - rad), max(0, my - rad), min(im.width, mx + rad), min(im.height, my + rad)))
+            red_count = 0
+            for rv, gv, bv in mute_crop.getdata():
+                if rv > 165 and gv < 100 and bv < 100:
+                    red_count += 1
+            is_muted = red_count >= (12 * scale)
+            return in_voice, is_muted
+        except Exception as e:
+            logger.debug(f"Discord bg state check error: {e}")
+            return False, None
+
+    # ── Google Meet & Web Calls (Chrome / Brave) ──────────────
+
+    @classmethod
+    def set_google_meet_mute(cls, mute: Optional[bool] = True) -> Tuple[bool, str]:
+        """
+        Mute or unmute Google Meet (and Web WhatsApp / Web Telegram / Web Discord) tabs in Chrome
+        without switching windows or accidentally toggling an already-muted mic!
+        """
+        if mute is True:
+            # Click ONLY if microphone is currently ON ("Turn off microphone" / data-is-muted="false")
+            js = (
+                "(function(){"
+                "var sel = '[aria-label*=\"Turn off microphone\" i], [data-tooltip*=\"Turn off microphone\" i], "
+                "button[data-is-muted=\"false\"][aria-label*=\"microphone\" i], [aria-label=\"Mute\" i][aria-pressed=\"false\"]';"
+                "var btn = document.querySelector(sel);"
+                "if(btn){ btn.click(); return 'MUTED'; }"
+                "var already = document.querySelector('[aria-label*=\"Turn on microphone\" i], button[data-is-muted=\"true\"][aria-label*=\"microphone\" i]');"
+                "if(already){ return 'ALREADY_MUTED'; }"
+                "return '';"
+                "})()"
+            )
+        elif mute is False:
+            # Click ONLY if microphone is currently OFF ("Turn on microphone" / data-is-muted="true")
+            js = (
+                "(function(){"
+                "var sel = '[aria-label*=\"Turn on microphone\" i], [data-tooltip*=\"Turn on microphone\" i], "
+                "button[data-is-muted=\"true\"][aria-label*=\"microphone\" i], [aria-label*=\"Unmute\" i]';"
+                "var btn = document.querySelector(sel);"
+                "if(btn){ btn.click(); return 'UNMUTED'; }"
+                "var already = document.querySelector('[aria-label*=\"Turn off microphone\" i], button[data-is-muted=\"false\"][aria-label*=\"microphone\" i]');"
+                "if(already){ return 'ALREADY_UNMUTED'; }"
+                "return '';"
+                "})()"
+            )
+        else:
+            js = (
+                "(function(){"
+                "var btn = document.querySelector('[aria-label*=\"microphone\" i], [data-tooltip*=\"microphone\" i]');"
+                "if(btn){ btn.click(); return 'TOGGLED'; }"
+                "return '';"
+                "})()"
+            )
+
+        escaped_js = js.replace("\\", "\\\\").replace('"', '\\"')
+        script = f'''
+        set resOut to ""
+        tell application "System Events"
+            if exists (process "Google Chrome") then
+                tell application "Google Chrome"
+                    repeat with w in windows
+                        repeat with t in tabs of w
+                            try
+                                set u to URL of t
+                                if (u contains "meet.google.com") or (u contains "discord.com") or (u contains "web.whatsapp.com") or (u contains "web.telegram.org") then
+                                    set r to execute t javascript "{escaped_js}"
+                                    if r is not "" then set resOut to r
+                                end if
+                            end try
+                        end repeat
+                    end repeat
+                end tell
+            end if
+        end tell
+        return resOut
+        '''
+        try:
+            r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=1.8)
+            out = r.stdout.strip()
+            if out in ("MUTED", "ALREADY_MUTED"):
+                return True, "Muted Google Meet mic, Boss."
+            if out in ("UNMUTED", "ALREADY_UNMUTED"):
+                return True, "Unmuted Google Meet mic, Boss."
+            if out == "TOGGLED":
+                return True, "Toggled Google Meet mic, Boss."
+        except Exception as e:
+            logger.debug(f"set_google_meet_mute error: {e}")
+        return False, "No active Google Meet tab found, Boss."
+
+    @classmethod
+    def leave_google_meet(cls) -> Tuple[bool, str]:
+        """Click the 'Leave call' button in any active Google Meet tab in Chrome."""
+        js = (
+            "(function(){"
+            "var btn = document.querySelector('[aria-label*=\"Leave call\" i], [data-tooltip*=\"Leave call\" i]');"
+            "if(btn){ btn.click(); return 'LEFT_MEET'; }"
+            "return '';"
+            "})()"
+        )
+        escaped_js = js.replace("\\", "\\\\").replace('"', '\\"')
+        script = f'''
+        tell application "System Events"
+            if exists (process "Google Chrome") then
+                tell application "Google Chrome"
+                    repeat with w in windows
+                        repeat with t in tabs of w
+                            try
+                                if (URL of t) contains "meet.google.com" then
+                                    set r to execute t javascript "{escaped_js}"
+                                    if r is "LEFT_MEET" then return "LEFT_MEET"
+                                end if
+                            end try
+                        end repeat
+                    end repeat
+                end tell
+            end if
+        end tell
+        return ""
+        '''
+        try:
+            r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=1.8)
+            if "LEFT_MEET" in r.stdout:
+                logger.info("📴 Left Google Meet call via DOM")
+                return True, "Left Google Meet call, Boss."
+        except Exception:
+            pass
+        return False, "No active Google Meet call found, Boss."
+
+    # ── WhatsApp & Telegram Desktop Call Mute / Unmute ────────
+
+    @classmethod
+    def set_whatsapp_or_telegram_mute(cls, app_name: str, mute: bool = True) -> bool:
+        """
+        Mute or unmute an active call in WhatsApp.app or Telegram.app via System Events.
+        Verifies an active call exists in the window ('End'/'Hang'/'Leave' button present)
+        and only clicks 'Mute' (when mute=True) or 'Unmute' (when mute=False).
+        """
+        target_kw = "Unmute" if not mute else "Mute"
+        avoid_kw = "________" if not mute else "Unmute"
+        script = f'''
+        tell application "System Events"
+            if exists (process "{app_name}") then
+                tell process "{app_name}"
+                    repeat with w in windows
+                        set hasCall to false
+                        repeat with b in (every button of entire contents of w)
+                            try
+                                set d to (description of b as text) & " " & (name of b as text) & " " & (help of b as text)
+                                if d contains "End" or d contains "Hang" or d contains "Leave" or d contains "Disconnect" then
+                                    set hasCall to true
+                                    exit repeat
+                                end if
+                            end try
+                        end repeat
+                        if hasCall then
+                            repeat with b in (every button of entire contents of w)
+                                try
+                                    set d to (description of b as text) & " " & (name of b as text) & " " & (help of b as text)
+                                    if (d contains "{target_kw}") and (d does not contain "{avoid_kw}") then
+                                        click b
+                                        return "DONE"
+                                    end if
+                                end try
+                            end repeat
+                        end if
+                    end repeat
+                end tell
+            end if
+        end tell
+        return ""
+        '''
+        try:
+            r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=1.8)
+            if "DONE" in r.stdout:
+                logger.info(f"🔇 {'Muted' if mute else 'Unmuted'} active {app_name} call")
+                return True
+        except Exception:
+            pass
+        return False
+
+    # ── Universal Auto-Mute When User Calls "Jarvis" ──────────
+
+    @classmethod
+    def auto_mute_all_active_calls(cls) -> list:
+        """
+        Immediately mute any active, unmuted microphone across:
+          1. Discord (only if in a voice channel OR unmuted in Discord)
+          2. Google Meet / Web Calls in Chrome
+          3. WhatsApp Desktop & Telegram Desktop active calls
+        Never unmutes an already-muted mic!
+        Returns list of platforms that were muted.
+        """
+        muted_platforms = []
+
+        # 1. Google Meet / Chrome web calls (runs in background via DOM JS, <50ms)
+        try:
+            ok_meet, _ = cls.set_google_meet_mute(mute=True)
+            if ok_meet:
+                muted_platforms.append("Google Meet")
+        except Exception:
+            pass
+
+        # 2. Discord (check window buffer in background first!)
+        try:
+            in_voice, is_muted = cls._get_discord_voice_and_mute_state()
+            if in_voice and is_muted is False:
+                # User is in a Discord voice call and their Discord mic is ON -> mute it immediately!
+                cls.set_discord_mute(mute=True)
+                muted_platforms.append("Discord")
+        except Exception as e:
+            logger.debug(f"Auto-mute Discord check error: {e}")
+
+        # 3. WhatsApp & Telegram Desktop active calls
+        for app in ("WhatsApp", "Telegram"):
+            try:
+                if cls._get_window_id_and_bounds(app):
+                    if cls.set_whatsapp_or_telegram_mute(app, mute=True):
+                        muted_platforms.append(app)
+            except Exception:
+                pass
+
+        if muted_platforms:
+            logger.info(f"🔇 Auto-muted active call mic(s) on wake: {', '.join(muted_platforms)}")
+        return muted_platforms
+
+    @classmethod
+    def set_any_call_mute(cls, mute: bool, platform: str = "") -> Tuple[bool, str]:
+        """Explicit voice command handler for 'Jarvis mute mic' / 'Jarvis unmute mic' across all apps."""
+        p = platform.lower().strip()
+        if p in ("meet", "google meet"):
+            return cls.set_google_meet_mute(mute)
+        if p in ("whatsapp", "wa"):
+            ok = cls.set_whatsapp_or_telegram_mute("WhatsApp", mute)
+            return (True, f"{'Muted' if mute else 'Unmuted'} WhatsApp mic, Boss.") if ok else (False, "No active WhatsApp call found, Boss.")
+        if p in ("telegram", "tg"):
+            ok = cls.set_whatsapp_or_telegram_mute("Telegram", mute)
+            return (True, f"{'Muted' if mute else 'Unmuted'} Telegram mic, Boss.") if ok else (False, "No active Telegram call found, Boss.")
+        if p == "discord":
+            return cls.set_discord_mute(mute)
+
+        # No specific platform named: try Google Meet, WhatsApp, Telegram, and Discord
+        done_any = []
+        ok_m, _ = cls.set_google_meet_mute(mute)
+        if ok_m:
+            done_any.append("Google Meet")
+        for app in ("WhatsApp", "Telegram"):
+            if cls._get_window_id_and_bounds(app) and cls.set_whatsapp_or_telegram_mute(app, mute):
+                done_any.append(app)
+        if cls._get_window_id_and_bounds("Discord"):
+            ok_d, msg_d = cls.set_discord_mute(mute)
+            if ok_d:
+                done_any.append("Discord")
+        if done_any:
+            action_word = "Muted" if mute else "Unmuted"
+            return True, f"{action_word} mic on {', '.join(done_any)}, Boss."
+        return cls.set_discord_mute(mute)
+
+
