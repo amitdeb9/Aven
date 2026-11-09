@@ -30,10 +30,12 @@ class JarvisMenuBar:
     ICONS = {
         "idle":       "🤖",
         "listening":  "🎤",
+        "active":     "🎤",
         "processing": "⚙️",
         "speaking":   "💬",
         "thinking":   "🧠",
         "computer_use": "🖥️",
+        "mic_off":    "🔇",
         "error":      "⚠️",
     }
 

@@ -214,8 +214,9 @@ class Config:
     # Proactive
     PROACTIVE_IDLE_THRESHOLD = int(os.getenv("IDLE_CHECK_SECONDS", "1200"))   # 20 minutes of quiet before check-in
     PROACTIVE_LATE_NIGHT_HOUR = 23
-    PROACTIVE_INTERVAL = 30
-    WATER_REMINDER_MINUTES = int(os.getenv("WATER_REMINDER_MINUTES", "45"))   # Every 45 minutes
+    PROACTIVE_INTERVAL = 10                                                    # Check timers every 10 seconds
+    MIC_OFF_REMINDER_MINUTES = int(os.getenv("MIC_OFF_REMINDER_MINUTES", "25")) # Every 25 minutes while mic is off
+    WATER_REMINDER_MINUTES = int(os.getenv("WATER_REMINDER_MINUTES", "45"))     # Every 45 minutes (always)
 
     # Conversation memory
     MAX_HISTORY_TURNS = 12   # how many user/assistant turns to keep
@@ -1320,6 +1321,7 @@ class VoiceEngine:
         self.whisper = WhisperModel(Config.STT_MODEL, device=device, compute_type=compute,
                                     cpu_threads=Config.STT_THREADS)
         self.is_listening = False
+        self.mic_muted    = False
         self.is_speaking  = threading.Event()
         self._tts_lock    = threading.Lock()
         self._tts_proc: Optional[subprocess.Popen] = None
@@ -1538,6 +1540,10 @@ class VoiceEngine:
         else:
             self._use_confirmation.clear()
 
+    def set_mic_muted(self, muted: bool):
+        """Mute/unmute microphone without killing the background listener thread."""
+        self.mic_muted = muted
+
     def start_listening(self, main_callback, confirmation_callback=None):
         if not pyaudio:
             raise RuntimeError("pyaudio not installed")
@@ -1554,6 +1560,9 @@ class VoiceEngine:
         def mic_loop():
             pa = stream = None
             while self.is_listening:
+                if self.mic_muted:
+                    time.sleep(0.2)
+                    continue
                 try:
                     pa = pyaudio.PyAudio()
                     stream = pa.open(
@@ -1565,7 +1574,7 @@ class VoiceEngine:
                     seg = UtteranceSegmenter(self.vad)
                     muted = False
 
-                    while self.is_listening:
+                    while self.is_listening and not self.mic_muted:
                         data = stream.read(Config.CHUNK_SIZE, exception_on_overflow=False)
                         if self.is_speaking.is_set() or time.time() < self._mute_until:
                             # Never record Jarvis's own voice
@@ -1810,10 +1819,15 @@ class ProactiveAssistant:
         "Sir, you've been quiet. Everything alright?",
         "Boss, working on something? I'm here if you need me.",
     ]
+    _MIC_OFF_MSGS = [
+        "Boss, your microphone has been off for 25 minutes. Turn it back on whenever you need me.",
+        "Sir, reminder: your microphone is still off.",
+        "Boss, your mic is muted. Just letting you know in case you forgot to unmute.",
+    ]
     _WATER_MSGS = [
         "Sir, don't forget to drink water. Stay hydrated.",
         "Boss, quick reminder to drink some water and stay refreshed.",
-        "Sir, it's been 45 minutes. Remember to hydrate.",
+        "Sir, it's been 45 minutes. Remember to drink water and stay hydrated.",
     ]
     _LATE_MSGS = [
         "Boss, it's past midnight. You should rest.",
@@ -1832,20 +1846,32 @@ class ProactiveAssistant:
         self.get_last_activity = get_last_activity
         self.is_mic_on = is_mic_on or (lambda: True)
         self.is_running = False
-        self._last_proactive = time.time()
-        self._last_water_reminder = time.time()
+        now = time.time()
+        self._last_proactive = now
+        self._last_water_reminder = now
+        self._last_mic_off_reminder = now
         self._tip_idx = 0
+
+    def on_mic_toggle(self, mic_on: bool):
+        """Reset the 25-minute mic-off reminder timer whenever mic state changes."""
+        self._last_mic_off_reminder = time.time()
 
     def start(self):
         self.is_running = True
+        now = time.time()
+        self._last_water_reminder = now
+        self._last_mic_off_reminder = now
         threading.Thread(target=self._loop, daemon=True, name="proactive").start()
-        logger.info("🤖 Proactive assistant started")
+        logger.info(
+            f"🤖 Proactive assistant started (Water: every {Config.WATER_REMINDER_MINUTES}m, "
+            f"Mic-off reminder: every {Config.MIC_OFF_REMINDER_MINUTES}m)"
+        )
 
     def stop(self):
         self.is_running = False
 
     def _loop(self):
-        time.sleep(30)
+        time.sleep(10)
         while self.is_running:
             try:
                 self._check()
@@ -1853,31 +1879,58 @@ class ProactiveAssistant:
                 logger.error(f"Proactive error: {e}")
             time.sleep(Config.PROACTIVE_INTERVAL)
 
+    @staticmethod
+    def _notify(title: str, msg: str):
+        try:
+            safe_msg = msg.replace('"', '\\"')
+            safe_title = title.replace('"', '\\"')
+            subprocess.run(
+                ["osascript", "-e", f'display notification "{safe_msg}" with title "{safe_title}"'],
+                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3
+            )
+        except Exception:
+            pass
+
     def _check(self):
-        # If microphone is MUTED, never speak proactive reminders
-        if not self.is_mic_on():
+        # Wait if Jarvis is currently speaking so reminders never cut off ongoing speech
+        if self.voice.is_speaking.is_set():
             return
 
         now = time.time()
 
-        # 1. Water Reminder — strictly every 45 minutes
+        # 1. Water Reminder — strictly every 45 minutes (fires whether mic is ON or OFF!)
         water_interval = Config.WATER_REMINDER_MINUTES * 60
         if (now - self._last_water_reminder) >= water_interval:
             self._last_water_reminder = now
-            self._say(random.choice(self._WATER_MSGS))
+            msg = random.choice(self._WATER_MSGS)
+            self._notify("💧 Water Reminder", msg)
+            self._say(msg)
             return
 
-        # Throttle general proactive messages to at least 10 minutes apart
+        # 2. If Microphone is OFF → remind every 25 minutes that mic is off
+        if not self.is_mic_on():
+            mic_off_interval = Config.MIC_OFF_REMINDER_MINUTES * 60
+            if (now - self._last_mic_off_reminder) >= mic_off_interval:
+                self._last_mic_off_reminder = now
+                msg = random.choice(self._MIC_OFF_MSGS)
+                self._notify("🔇 Microphone Off", msg)
+                self._say(msg)
+            return
+        else:
+            # Keep mic-off timer fresh while mic is on
+            self._last_mic_off_reminder = now
+
+        # 3. General proactive messages (only when mic is ON, throttled to 10m apart)
         if now - self._last_proactive < 600:
             return
 
-        # 2. Late night check (after 11 PM)
+        # Late night check (after 11 PM)
         hour = datetime.now().hour
         if hour >= Config.PROACTIVE_LATE_NIGHT_HOUR or hour < 5:
             self._say(random.choice(self._LATE_MSGS))
             return
 
-        # 3. Idle check-in (after 20 minutes of no user activity)
+        # Idle check-in (after 20 minutes of no user activity)
         if now - self.get_last_activity() >= Config.PROACTIVE_IDLE_THRESHOLD:
             self._say(random.choice(self._IDLE_MSGS))
 
@@ -3700,7 +3753,8 @@ class Jarvis:
     def _on_mic_toggle(self, mic_on: bool):
         """Called when mic is toggled from menu bar."""
         self._mic_on = mic_on
-        self.voice.is_listening = mic_on
+        self.voice.set_mic_muted(not mic_on)
+        self.proactive.on_mic_toggle(mic_on)
         if mic_on:
             self.voice.speak("Microphone on, Boss.")
             self.gui.set_status("IDLE")
