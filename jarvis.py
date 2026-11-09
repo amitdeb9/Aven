@@ -662,6 +662,21 @@ class IntentParser:
         t_clean = re.sub(r'[^\w\s]', ' ', t)
         t_clean = re.sub(r'\s+', ' ', t_clean).strip()
 
+        # Strip wake words from command prefix ("jarvis open vs code" -> "open vs code")
+        for wake in ("jarvis", "jarves", "jarvish", "javis", "jervis", "service", "values", "job is"):
+            if t_clean.startswith(f"{wake} "):
+                t_clean = t_clean[len(wake) + 1:].strip()
+            elif t_clean == wake:
+                return Intent(action="chat", query="hello", raw=text)
+
+        # ── Close / Quit App ─────────────────────────────────
+        close_match = re.search(r'^(?:close|quit|exit|stop|kill)\s+(.+)', t_clean)
+        if close_match:
+            target = close_match.group(1).strip()
+            if target in ("jarvis", "yourself", "all"):
+                return Intent(action="quit", raw=text)
+            return Intent(action="close_app", app_name=target, query=target, raw=text)
+
         # ── 1. App & URL Opening ─────────────────────────────
         open_match = re.search(r'^(?:open|launch|start|go\s+to|visit|bring\s+up)\s+(.+)', t_clean)
         if open_match:
@@ -1617,6 +1632,34 @@ class SystemControl:
             logger.error(f"Open app error: {e}")
             return False
 
+    @staticmethod
+    def close_app(name: str) -> bool:
+        clean_target = name.strip()
+        aliases = {
+            "vs code": "Visual Studio Code",
+            "vscode": "Visual Studio Code",
+            "code": "Visual Studio Code",
+            "chrome": "Google Chrome",
+            "google chrome": "Google Chrome",
+            "safari": "Safari",
+            "terminal": "Terminal",
+            "finder": "Finder",
+            "spotify": "Spotify",
+        }
+        app_name = aliases.get(clean_target.lower(), clean_target)
+        try:
+            script = f'tell application "{app_name}" to quit'
+            r = subprocess.run(["osascript", "-e", script], capture_output=True, timeout=3)
+            if r.returncode == 0:
+                logger.info(f"Closed app gracefully: {app_name}")
+                return True
+            # Fallback killall
+            subprocess.run(["killall", app_name], capture_output=True, timeout=2)
+            return True
+        except Exception as e:
+            logger.error(f"Close app error: {e}")
+            return False
+
 
 # ══════════════════════════════════════════════════════════════
 #                   MUSIC PLAYER
@@ -1849,6 +1892,8 @@ class CommandProcessor:
             self._handle_screen(intent)
         elif a in ("open_app", "open_url"):
             self._handle_open(intent)
+        elif a == "close_app":
+            self._handle_close(intent)
         elif a == "music":
             self._handle_music(intent)
         elif a == "volume_up":
@@ -2114,6 +2159,18 @@ class CommandProcessor:
         else:
             self.voice.speak(f"Couldn't find app {target}. Searching for it on Google, Boss.")
             webbrowser.open(f"https://www.google.com/search?q={urllib.parse.quote(target)}")
+
+    def _handle_close(self, intent: Intent):
+        target = intent.app_name or intent.query or ""
+        if not target:
+            self.voice.speak("Which application should I close, Boss?")
+            return
+        self.gui.log_message(f"🛑 Closing {target}", "JARVIS")
+        success = self.sys.close_app(target)
+        if success:
+            self.voice.speak(f"Closed {target}, Boss.")
+        else:
+            self.voice.speak(f"Couldn't close {target}, Boss.")
 
     # ── Music Handler ─────────────────────────────────────────
 
