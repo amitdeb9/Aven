@@ -309,16 +309,22 @@ class WebAgent:
         return result.description
 
     def summarize_page(self) -> str:
-        """Summarize the current web page using AI."""
-        if not self._llm or not self._llm.is_available:
-            return "AI summarization not available."
-
-        text = self.get_page_text()
+        """Summarize the current web page using AI (or fast local extraction offline)."""
         title = self.get_page_title()
         url = self.get_current_url()
+        text = self.get_page_text()
+
+        if not self._llm or not self._llm.is_available:
+            if title and text:
+                lines = [l.strip() for l in text.split("\n") if len(l.strip()) > 25]
+                snippet = " ".join(lines[:2])[:220]
+                return f"You are viewing '{title}'. {snippet}".strip()
+            if title or url:
+                return f"You are viewing {title or url}, Boss."
+            return "Could not read an active browser tab right now, Boss."
 
         if not text:
-            return "Couldn't extract page content."
+            return f"You're on {title or url or 'a web page'}."
 
         try:
             system_prompt = "Summarize the given web page content in 2-3 sentences for voice readback."

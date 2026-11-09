@@ -315,25 +315,215 @@ RULES:
             logger.error(f"Action execution error: {e}")
             return False
 
+    # ── Fast Local Execution Engine (<0.1s, 100% Offline Capable) ──
+
+    def _run_browser_js(self, js_code: str) -> Optional[str]:
+        """Run JavaScript in the active Google Chrome or Safari tab if possible."""
+        escaped = js_code.replace("\\", "\\\\").replace('"', '\\"')
+        script = f'''
+        tell application "System Events"
+            if exists (process "Google Chrome") then
+                tell application "Google Chrome"
+                    if (count of windows) > 0 then
+                        return execute active tab of front window javascript "{escaped}"
+                    end if
+                end tell
+            end if
+        end tell
+        return ""
+        '''
+        try:
+            r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=1.8)
+            if r.returncode == 0 and r.stdout.strip():
+                return r.stdout.strip()
+        except Exception:
+            pass
+        return None
+
+    def _try_browser_click(self, target: str) -> Optional[str]:
+        """Click an element or Nth video/link inside the active Chrome tab via DOM JS."""
+        t = target.lower().strip()
+        # Ordinal video / search result click ("first video", "second link", "1st result", "video")
+        ord_map = {"first": 0, "1st": 0, "one": 0, "top": 0, "second": 1, "2nd": 1, "two": 1,
+                   "third": 2, "3rd": 2, "three": 2, "fourth": 3, "4th": 3, "fifth": 4, "5th": 4}
+        idx = 0
+        for word, i in ord_map.items():
+            if re.search(rf'\b{word}\b', t):
+                idx = i
+                break
+
+        if any(w in t for w in ("video", "result", "link", "thumbnail", "channel")):
+            js = (
+                f"(function(){{"
+                f"var els = Array.from(document.querySelectorAll("
+                f"'ytd-video-renderer a#video-title, ytd-rich-item-renderer a#video-title-link, "
+                f"ytd-compact-video-renderer a#video-title, a#video-title, div#search a h3, main a[href]'"
+                f")).filter(e => e.offsetParent !== null);"
+                f"var el = els[{idx}] || els[0];"
+                f"if(el){{ el.click(); return 'Clicked ' + (el.innerText || el.title || 'item').trim().slice(0,60); }}"
+                f"return '';"
+                f"}})()"
+            )
+            out = self._run_browser_js(js)
+            if out:
+                return out
+
+        # Generic text/aria-label match in browser DOM
+        clean_t = re.sub(r'^(?:the|a|an|on|button|link|tab|icon)\s+|\s+(?:button|link|tab|icon)$', '', t).strip()
+        if clean_t:
+            safe_q = re.sub(r'[^a-z0-9 ]', '', clean_t)
+            if safe_q:
+                js = (
+                    f"(function(){{"
+                    f"var q = '{safe_q}';"
+                    f"var nodes = Array.from(document.querySelectorAll("
+                    f"'button, a, [role=\"button\"], input[type=\"submit\"], input[type=\"button\"], [aria-label], [title]'"
+                    f")).filter(e => e.offsetParent !== null);"
+                    f"for (var el of nodes) {{"
+                    f"  var txt = ((el.innerText || el.value || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.title || '')).toLowerCase();"
+                    f"  if (txt.includes(q)) {{ el.click(); return 'Clicked ' + (el.innerText || el.getAttribute('aria-label') || q).trim().slice(0,50); }}"
+                    f"}}"
+                    f"return '';"
+                    f"}})()"
+                )
+                out = self._run_browser_js(js)
+                if out:
+                    return out
+        return None
+
+    def _try_macos_ax_click(self, target: str) -> Optional[str]:
+        """Click a button or menu item in the frontmost macOS app via System Events."""
+        clean_t = re.sub(r'^(?:the|a|an|on)\s+|\s+(?:button|icon|item|menu)$', '', target.lower().strip()).strip()
+        clean_t = re.sub(r'[^a-z0-9 ]', '', clean_t).strip()
+        if not clean_t:
+            return None
+        script = f'''
+        tell application "System Events"
+            tell (first process whose frontmost is true)
+                try
+                    click (first button of window 1 whose name contains "{clean_t}" or description contains "{clean_t}")
+                    return "Clicked button {clean_t}"
+                end try
+                try
+                    click (first UI element of window 1 whose name contains "{clean_t}" or description contains "{clean_t}")
+                    return "Clicked {clean_t}"
+                end try
+            end tell
+        end tell
+        return ""
+        '''
+        try:
+            r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=1.5)
+            if r.returncode == 0 and r.stdout.strip():
+                return r.stdout.strip()
+        except Exception:
+            pass
+        return None
+
+    def _try_fast_local_action(self, goal: str) -> Optional[TaskResult]:
+        """
+        Execute common desktop, keyboard, mouse, and browser UI tasks locally in <0.1s
+        without needing a Vision LLM round-trip.
+        """
+        g = goal.lower().strip()
+        g = re.sub(r'^(?:jarvis|please|can you|could you)\s+', '', g).strip()
+
+        # 1. Direct typing ("type hello world", "write hello world")
+        type_m = re.match(r'^(?:type|write|enter\s+text|input)\s+(.+)$', goal.strip(), flags=re.IGNORECASE)
+        if type_m and pyautogui:
+            txt = type_m.group(1).strip()
+            subprocess.run("pbcopy", input=txt.encode("utf-8"), check=False)
+            time.sleep(0.05)
+            pyautogui.hotkey("command", "v")
+            return TaskResult(True, 1, f"Typed '{txt}'")
+
+        # 2. Direct key / hotkey press ("press enter", "hit escape", "press space", "copy", "paste", "undo", "save")
+        key_aliases = {
+            "enter": "return", "return": "return", "escape": "escape", "esc": "escape",
+            "space": "space", "spacebar": "space", "tab": "tab",
+            "backspace": "backspace", "delete": "delete",
+            "up": "up", "down": "down", "left": "left", "right": "right",
+        }
+        key_m = re.match(r'^(?:press|hit|tap|push)(?:\s+the)?\s+([a-z0-9 ]+?)(?:\s+key|\s+button)?$', g)
+        if key_m and pyautogui:
+            k = key_m.group(1).strip()
+            if k in key_aliases:
+                pyautogui.press(key_aliases[k])
+                return TaskResult(True, 1, f"Pressed {k}")
+
+        hotkey_map = {
+            "copy": ("command", "c"), "copy that": ("command", "c"),
+            "paste": ("command", "v"), "paste that": ("command", "v"),
+            "cut": ("command", "x"),
+            "select all": ("command", "a"),
+            "undo": ("command", "z"), "redo": ("command", "shift", "z"),
+            "save": ("command", "s"), "save file": ("command", "s"),
+            "find on page": ("command", "f"),
+            "zoom in": ("command", "+"), "zoom out": ("command", "-"),
+        }
+        if g in hotkey_map and pyautogui:
+            keys = hotkey_map[g]
+            pyautogui.hotkey(*keys)
+            return TaskResult(True, 1, f"Executed {g}")
+
+        # 3. Scrolling ("scroll down", "scroll up", "scroll to top", "scroll to bottom")
+        if g.startswith("scroll ") and pyautogui:
+            if "up" in g or "top" in g:
+                amt = 15 if "top" in g else 6
+                pyautogui.scroll(amt)
+                return TaskResult(True, 1, "Scrolled up")
+            else:
+                amt = -15 if "bottom" in g else -6
+                pyautogui.scroll(amt)
+                return TaskResult(True, 1, "Scrolled down")
+
+        # 4. Mouse clicks ("click", "double click", "right click", "click first video", "click <element>")
+        if g in ("click", "left click", "click here") and pyautogui:
+            pyautogui.click()
+            return TaskResult(True, 1, "Clicked at current cursor position")
+        if g in ("double click", "double-click", "double click here") and pyautogui:
+            pyautogui.doubleClick()
+            return TaskResult(True, 1, "Double-clicked at current cursor position")
+        if g in ("right click", "right-click", "right click here") and pyautogui:
+            pyautogui.rightClick()
+            return TaskResult(True, 1, "Right-clicked at current cursor position")
+
+        click_m = re.match(r'^(?:click|tap|press|select|open|play)\s+(?:on\s+)?(?:the\s+)?(.+)$', g)
+        if click_m:
+            target = click_m.group(1).strip()
+            # Try browser DOM click first (e.g. "first video", "search button", "subscribe")
+            dom_res = self._try_browser_click(target)
+            if dom_res:
+                return TaskResult(True, 1, dom_res)
+            # Try macOS Accessibility UI element click
+            ax_res = self._try_macos_ax_click(target)
+            if ax_res:
+                return TaskResult(True, 1, ax_res)
+
+        return None
+
     # ── Main Task Loop ────────────────────────────────────────
 
     def execute_task(self, goal: str, on_step=None, on_complete=None) -> TaskResult:
         """
-        Execute a computer use task using the See → Think → Act loop.
-
-        Args:
-            goal: Natural language description of what to accomplish
-            on_step: Callback(step_num, description) called after each step
-            on_complete: Callback(TaskResult) called when done
-
-        Returns:
-            TaskResult with success status and description
+        Execute a computer use task using Fast Local Engine first (<0.1s),
+        then falling back to the Vision LLM See → Think → Act loop.
         """
+        # 0. Try Fast Local Execution first (works 100% offline & sub-100ms)
+        fast_result = self._try_fast_local_action(goal)
+        if fast_result is not None:
+            logger.info(f"⚡ CUA Fast Local: {goal} → {fast_result.description}")
+            if on_step:
+                on_step(1, fast_result.description)
+            if on_complete:
+                on_complete(fast_result)
+            return fast_result
+
         if not self._llm or not self._llm.is_available or not pyautogui:
             return TaskResult(
                 success=False, steps_taken=0,
-                description="Computer use not available",
-                error="LLM Vision or pyautogui not initialized"
+                description="Could not find that element locally, and no Vision LLM is connected.",
+                error="LLM Vision not initialized"
             )
 
         self._running = True
@@ -451,7 +641,12 @@ RULES:
     # ── Quick Actions (no loop needed) ────────────────────────
 
     def click_element(self, description: str) -> bool:
-        """Take screenshot, find element matching description, click it."""
+        """Click an element by description using Fast Local DOM/AX first, then Vision LLM."""
+        fast = self._try_fast_local_action(f"click {description}")
+        if fast and fast.success:
+            logger.info(f"⚡ Quick-click (local): {fast.description}")
+            return True
+
         screenshot = self._take_screenshot()
         if not screenshot or not self._llm or not self._llm.is_available:
             return False
@@ -478,11 +673,61 @@ RULES:
             logger.error(f"Quick-click error: {e}")
             return False
 
+    def _describe_screen_local(self) -> str:
+        """Fast local screen inspection via macOS System Events and browser tab info (<0.1s)."""
+        script = '''
+        set appName to ""
+        set winTitle to ""
+        tell application "System Events"
+            try
+                set frontProc to first process whose frontmost is true
+                set appName to name of frontProc
+                try
+                    set winTitle to name of front window of frontProc
+                end try
+            end try
+        end tell
+        set browserInfo to ""
+        if appName is "Google Chrome" then
+            try
+                tell application "Google Chrome"
+                    set browserInfo to (title of active tab of front window) & " (" & (URL of active tab of front window) & ")"
+                end tell
+            end try
+        else if appName is "Safari" then
+            try
+                tell application "Safari"
+                    set browserInfo to (name of current tab of front window) & " (" & (URL of current tab of front window) & ")"
+                end tell
+            end try
+        end if
+        return appName & "|||" & winTitle & "|||" & browserInfo
+        '''
+        try:
+            r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=2.0)
+            if r.returncode == 0 and r.stdout.strip():
+                parts = r.stdout.strip().split("|||")
+                app = parts[0].strip() if len(parts) > 0 else ""
+                win = parts[1].strip() if len(parts) > 1 else ""
+                binfo = parts[2].strip() if len(parts) > 2 else ""
+                if binfo:
+                    return f"You are in {app} viewing {binfo}."
+                if app and win:
+                    return f"You have {app} open on window '{win}'."
+                if app:
+                    return f"You currently have {app} open on your screen."
+        except Exception:
+            pass
+        return "Your macOS desktop is active, Boss."
+
     def describe_screen(self, question: str = None) -> str:
-        """Take screenshot and describe what's on screen."""
+        """Take screenshot and describe what's on screen (with fast local fallback)."""
+        if not self._llm or not self._llm.is_available:
+            return self._describe_screen_local()
+
         screenshot = self._take_screenshot()
-        if not screenshot or not self._llm or not self._llm.is_available:
-            return "Cannot see the screen right now (no vision model available)."
+        if not screenshot:
+            return self._describe_screen_local()
 
         try:
             prompt = question or (
@@ -491,8 +736,8 @@ RULES:
                 "and any notable UI elements. Keep it under 3 sentences."
             )
             resp = self._llm.generate_vision(prompt=prompt, image_bytes=screenshot, max_tokens=300)
-            return resp if resp else "Had trouble analyzing the screen."
+            return resp if resp else self._describe_screen_local()
         except Exception as e:
             logger.error(f"Describe screen error: {e}")
-            return "Had trouble analyzing the screen."
+            return self._describe_screen_local()
 

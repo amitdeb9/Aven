@@ -77,12 +77,13 @@ class CommandSafety:
     SAFE_PATTERNS = [
         r'\bls\b', r'\bpwd\b', r'\becho\b', r'\bcat\b', r'\bhead\b', r'\btail\b',
         r'\bgrep\b', r'\bfind\b', r'\bwc\b', r'\bdate\b', r'\bwhoami\b',
-        r'\bdf\b', r'\bdu\b', r'\btop\b', r'\bps\b', r'\buname\b',
-        r'\bwhich\b', r'\bwhere\b', r'\bman\b', r'\bhelp\b',
-        r'\bpython3?\s+-c\b', r'\bnode\s+-e\b',
-        r'\bgit\s+(status|log|diff|branch|show)\b',
-        r'\bpip\s+(list|show|freeze)\b',
-        r'\bbrew\s+(list|info|search)\b',
+        r'\bdf\b', r'\bdu\b', r'\btop\b', r'\bps\b', r'\buname\b', r'\buptime\b',
+        r'\bwhich\b', r'\bwhere\b', r'\bman\b', r'\bhelp\b', r'\bifconfig\b', r'\bipconfig\b',
+        r'\blsof\b', r'\bping\s+-c\b', r'\bsw_vers\b', r'\bmkdir\b', r'\btouch\b',
+        r'\bpython3?\s+(?:-c|--version|-V)\b', r'\bnode\s+(?:-e|--version|-v)\b',
+        r'\bgit\s+(status|log|diff|branch|show|remote)\b',
+        r'\bpip3?\s+(list|show|freeze|--version)\b',
+        r'\bbrew\s+(list|info|search|--version)\b',
     ]
 
     @classmethod
@@ -159,7 +160,7 @@ class ShellExecutor:
 
     DEFAULT_TIMEOUT = 30        # seconds
     MAX_OUTPUT_LINES = 100      # truncate long outputs
-    WORKING_DIR = os.path.expanduser("~")
+    WORKING_DIR = os.getcwd()
 
     def __init__(self, api_key: str = "", summarize_model: str = "gemini-1.5-flash"):
         self._api_key = api_key
@@ -168,7 +169,7 @@ class ShellExecutor:
         self._history: List[ShellResult] = []
         self._running_proc: Optional[subprocess.Popen] = None
         self._lock = threading.Lock()
-        self._cwd = self.WORKING_DIR
+        self._cwd = os.getcwd()
 
     def _init_summarizer(self, model: str):
         pass
@@ -322,9 +323,45 @@ class ShellExecutor:
 
     def parse_natural_command(self, text: str, api_key: str = "") -> Optional[str]:
         """
-        Convert natural language to a shell command using LLM.
-        e.g., "show me all python files" → "find . -name '*.py'"
+        Convert natural language to a shell command using fast local rules first (<1ms),
+        then falling back to LLM if available.
         """
+        t = re.sub(r'[^\w\s.\-/]', '', text.lower()).strip()
+        t = re.sub(r'^(?:please|can you|could you|run|execute|terminal|command|show me|check|tell me)\s+', '', t).strip()
+
+        # Instant local natural-language-to-shell translations
+        if t in ("git status", "status", "repo status", "repository status"):
+            return "git status -s"
+        if t in ("git log", "recent commits", "last commit", "commit history"):
+            return "git log --oneline -n 5"
+        if t in ("git branch", "current branch", "branches"):
+            return "git branch"
+        if t in ("git diff", "changes", "uncommitted changes"):
+            return "git diff --stat"
+        if any(w in t for w in ("python files", "all py files", "show python files", "list python files")):
+            return "find . -maxdepth 2 -name '*.py' -not -path '*/.*'"
+        if any(w in t for w in ("ip address", "my ip", "local ip", "network ip")):
+            return "ipconfig getifaddr en0"
+        if any(w in t for w in ("disk usage", "disk space", "free space", "storage")):
+            return "df -h /"
+        if any(w in t for w in ("running processes", "top processes", "memory usage", "cpu usage")):
+            return "ps aux | head -n 10"
+        if any(w in t for w in ("uptime", "how long mac running", "system uptime")):
+            return "uptime"
+        if any(w in t for w in ("current directory", "where am i", "working directory", "pwd")):
+            return "pwd"
+        if any(w in t for w in ("list files", "show files", "files here", "directory contents")):
+            return "ls -la"
+        if any(w in t for w in ("python version", "which python")):
+            return "python3 --version"
+        if any(w in t for w in ("node version", "which node")):
+            return "node --version"
+        if any(w in t for w in ("who am i", "current user", "username")):
+            return "whoami"
+        port_m = re.search(r'port\s+(\d+)', t)
+        if port_m:
+            return f"lsof -i :{port_m.group(1)}"
+
         if not self._llm or not self._llm.is_available:
             return None
 

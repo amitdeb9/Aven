@@ -174,7 +174,7 @@ class Config:
     WAKE_ALTERNATIVES = [
         "jarvish", "jarves", "jarv", "jarbis", "javis",
         "jervis", "harvey", "jarvice", "service", "values",
-        "job is", "job ish",
+        "job is", "job ish", "practice", "travis", "davids",
     ]
 
     # API
@@ -531,10 +531,57 @@ class ScreenReader:
             logger.error(f"Screenshot error: {e}")
             return None
 
+    def _analyze_local(self) -> str:
+        """Fast local screen inspection via macOS System Events + Browser Tab (<0.1s)."""
+        script = '''
+        set appName to ""
+        set winTitle to ""
+        tell application "System Events"
+            try
+                set frontProc to first process whose frontmost is true
+                set appName to name of frontProc
+                try
+                    set winTitle to name of front window of frontProc
+                end try
+            end try
+        end tell
+        set browserInfo to ""
+        if appName is "Google Chrome" then
+            try
+                tell application "Google Chrome"
+                    set browserInfo to (title of active tab of front window) & " (" & (URL of active tab of front window) & ")"
+                end tell
+            end try
+        else if appName is "Safari" then
+            try
+                tell application "Safari"
+                    set browserInfo to (name of current tab of front window) & " (" & (URL of current tab of front window) & ")"
+                end tell
+            end try
+        end if
+        return appName & "|||" & winTitle & "|||" & browserInfo
+        '''
+        try:
+            r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=2.0)
+            if r.returncode == 0 and r.stdout.strip():
+                parts = r.stdout.strip().split("|||")
+                app = parts[0].strip() if len(parts) > 0 else ""
+                win = parts[1].strip() if len(parts) > 1 else ""
+                binfo = parts[2].strip() if len(parts) > 2 else ""
+                if binfo:
+                    return f"You are in {app} viewing {binfo}, Boss."
+                if app and win:
+                    return f"You have {app} open on '{win}', Boss."
+                if app:
+                    return f"You currently have {app} open on your screen, Boss."
+        except Exception:
+            pass
+        return "Your macOS desktop is active right now, Boss."
+
     def analyze(self, prompt: str = None) -> str:
         with self._lock:
             if not self._llm or not self._llm.is_available:
-                return "Screen reader is not available right now, Boss (no vision model active)."
+                return self._analyze_local()
 
             now = time.time()
             if not prompt and self._last_analysis and (now - self._last_time) < self._cache_ttl:
@@ -542,7 +589,7 @@ class ScreenReader:
 
             data = self._take_screenshot()
             if not data:
-                return "Could not take screenshot, Boss."
+                return self._analyze_local()
 
             try:
                 question = prompt or (
@@ -552,7 +599,7 @@ class ScreenReader:
                 )
                 result = self._llm.generate_vision(prompt=question, image_bytes=data, max_tokens=250)
                 if not result:
-                    return "Could not analyze the screen right now, Boss."
+                    return self._analyze_local()
 
                 if not prompt:
                     self._last_analysis = result
@@ -560,7 +607,7 @@ class ScreenReader:
                 return result
             except Exception as e:
                 logger.error(f"Screen analyze error: {e}")
-                return "Screen analysis failed, Boss."
+                return self._analyze_local()
 
     def get_context_for_chat(self) -> str:
         """Get a brief screen context to inject into the AI prompt."""
@@ -693,7 +740,7 @@ class IntentParser:
         t_clean = re.sub(r'\s+', ' ', t_clean).strip()
 
         # Strip wake words from command prefix ("jarvis open vs code" -> "open vs code")
-        for wake in ("jarvis", "jarves", "jarvish", "javis", "jervis", "service", "values", "job is"):
+        for wake in ("jarvis", "jarves", "jarvish", "javis", "jervis", "service", "values", "job is", "practice", "travis", "davids"):
             if t_clean.startswith(f"{wake} "):
                 t_clean = t_clean[len(wake) + 1:].strip()
             elif t_clean == wake:
@@ -751,6 +798,14 @@ class IntentParser:
             return Intent(action="prev_tab", raw=text)
         if re.search(r'^(?:refresh|reload)(?:\s+(?:the\s+|this\s+)?(?:page|tab|site))?$', t_clean):
             return Intent(action="refresh_page", raw=text)
+        if re.search(r'^(?:go\s+back|navigate\s+back|previous\s+page)$', t_clean):
+            return Intent(action="web_browse", sub_action="back", raw=text)
+        if re.search(r'^(?:go\s+forward|navigate\s+forward|next\s+page)$', t_clean):
+            return Intent(action="web_browse", sub_action="forward", raw=text)
+        if re.search(r'\b(?:summarize|summarise|read)\s+(?:this\s+|the\s+)?(?:page|website|article|tab)\b', t_clean):
+            return Intent(action="web_browse", sub_action="summarize", raw=text)
+        if re.search(r'^(?:click|play|open|select)\s+(?:on\s+)?(?:the\s+)?(?:first|1st|second|2nd|third|3rd|top)\s+(?:video|result|link)\b', t_clean):
+            return Intent(action="computer_use", query=t_clean, raw=text)
         if re.search(r'^(?:switch\s+(?:app|apps|application|window)|next\s+app|change\s+app)$', t_clean):
             return Intent(action="switch_app", raw=text)
         if re.search(r'^(?:scroll\s+down|page\s+down|go\s+down)$', t_clean):
@@ -860,7 +915,7 @@ class IntentParser:
 
         # ── 2. General Web Search ────────────────────────────
         search_match = re.search(r'^(?:search(?:\s+online)?(?:\s+for)?|google|look\s+up|find\s+online(?:\s+for)?)\s+(.+)', t_clean)
-        if search_match:
+        if search_match and not re.match(r'^(?:a\s+|the\s+)?files?\b', search_match.group(1).strip()):
             q = search_match.group(1).strip()
             plat = "browser" if t_clean.startswith("google ") else "generic"
             return Intent(action="web_search", platform=plat, query=q, raw=text)
@@ -933,17 +988,28 @@ class IntentParser:
             return Intent(action="time", raw=text)
 
         # ── 7. Screen Reading ────────────────────────────────
-        if any(w in t_clean for w in ("what's on my screen", "read screen", "describe screen")):
+        if any(w in t_clean for w in ("what s on my screen", "whats on my screen", "what is on my screen",
+                                      "read screen", "read my screen", "describe screen", "describe my screen",
+                                      "look at my screen", "analyze screen")):
             return Intent(action="screen", raw=text)
 
         # ── 8. Terminal / Shell ──────────────────────────────
         if any(t_clean.startswith(w) for w in ("run ", "execute ", "terminal ", "command ")):
-            cmd = re.sub(r'^(?:run|execute|terminal|command)\s+', '', t).strip()
+            cmd = re.sub(r'^(?:jarvis\s+)?(?:please\s+)?(?:run|execute|terminal|command)\s+', '', t).strip()
             return Intent(action="shell", query=cmd, raw=text)
+        if t_clean in ("git status", "git log", "git branch", "git diff"):
+            return Intent(action="shell", query=t_clean, raw=text)
 
         # ── 9. Computer Use / UI ─────────────────────────────
-        if any(t_clean.startswith(w) for w in ("click ", "click on ", "press the ", "double click ", "scroll ")):
-            return Intent(action="computer_use", query=text, raw=text)
+        if (
+            any(t_clean.startswith(w) for w in (
+                "click ", "click on ", "tap ", "press ", "hit ", "double click", "right click",
+                "type ", "enter text ", "scroll "
+            ))
+            or t_clean in ("click", "double click", "right click", "copy", "paste", "cut",
+                           "select all", "undo", "redo", "save", "save file")
+        ):
+            return Intent(action="computer_use", query=t_clean, raw=text)
 
         # ── 10. Messaging ────────────────────────────────────
         if any(w in t_clean for w in ("reply", "respond")):
@@ -957,17 +1023,47 @@ class IntentParser:
                     break
             return Intent(action="message", platform=plat, raw=text)
 
-        # ── 11. Files ────────────────────────────────────────
-        if any(w in t_clean for w in ("create file", "make file", "new file")):
-            return Intent(action="file_op", sub_action="create", query=text, raw=text)
-        if any(w in t_clean for w in ("read file", "show file", "cat file")):
-            return Intent(action="file_op", sub_action="read", query=text, raw=text)
-        if any(w in t_clean for w in ("delete file", "remove file")):
-            return Intent(action="file_op", sub_action="delete", query=text, raw=text)
-        if any(w in t_clean for w in ("list files", "show files", "list directory")):
-            return Intent(action="file_op", sub_action="list", query=text, raw=text)
-        if any(w in t_clean for w in ("find file", "search file")):
-            return Intent(action="file_op", sub_action="search", query=text, raw=text)
+        # ── 11. Files (with full path & content extraction) ──
+        t_file = re.sub(
+            r'^(?:(?:jarvis|jarves|jarvish|javis|jervis|service|values|job\s+is|practice|travis|davids)\s+)?'
+            r'(?:(?:please|can\s+you|could\s+you|would\s+you)\s+)?',
+            '', t, flags=re.IGNORECASE
+        ).strip()
+        t_file = re.sub(r'[?!,;]+$', '', t_file).strip()
+
+        create_f = re.search(
+            r'^(?:create|make|new|touch|write)\s+(?:a\s+|an\s+)?(?:new\s+)?file\s+(?:called\s+|named\s+)?(.+?)(?:\s+(?:with\s+content|with|containing|saying)\s+(.+))?$',
+            t_file, flags=re.IGNORECASE
+        )
+        if create_f:
+            fp = create_f.group(1).strip().strip("'\"")
+            fc = (create_f.group(2) or "").strip()
+            return Intent(action="file_op", sub_action="create", file_path=fp, file_content=fc, query=fc, raw=text)
+
+        read_f = re.search(r'^(?:read|show|cat|view)\s+(?:the\s+)?file\s+(?:called\s+|named\s+)?(.+)$', t_file, flags=re.IGNORECASE)
+        if read_f:
+            fp = read_f.group(1).strip().strip("'\"")
+            return Intent(action="file_op", sub_action="read", file_path=fp, query=fp, raw=text)
+
+        del_f = re.search(r'^(?:delete|remove|erase)\s+(?:the\s+)?file\s+(?:called\s+|named\s+)?(.+)$', t_file, flags=re.IGNORECASE)
+        if del_f:
+            fp = del_f.group(1).strip().strip("'\"")
+            return Intent(action="file_op", sub_action="delete", file_path=fp, query=fp, raw=text)
+
+        list_f = re.search(r'^(?:list|show)\s+(?:all\s+)?(?:the\s+)?(?:files|directory|folder)(?:\s+(?:in|on|inside|at|of)\s+(.+))?$', t_clean)
+        if list_f:
+            loc = (list_f.group(1) or ".").strip()
+            return Intent(action="file_op", sub_action="list", file_path=loc, query=loc, raw=text)
+
+        find_f = re.search(r'^(?:find|search(?:\s+for)?|locate)\s+(?:a\s+|the\s+)?files?(?:\s+(?:called|named|matching|for))?\s+(.+)$', t_file, flags=re.IGNORECASE)
+        if find_f:
+            pat = find_f.group(1).strip().strip("'\"")
+            return Intent(action="file_op", sub_action="search", file_path=pat, query=pat, raw=text)
+
+        info_f = re.search(r'^(?:file\s+info|info\s+(?:on|for|about)\s+file)\s+(.+)$', t_file, flags=re.IGNORECASE)
+        if info_f:
+            fp = info_f.group(1).strip().strip("'\"")
+            return Intent(action="file_op", sub_action="info", file_path=fp, query=fp, raw=text)
 
         # ── 12. Reminders & Tasks ────────────────────────────
         if any(w in t_clean for w in ("remind me", "reminder", "set reminder")):
@@ -1473,7 +1569,9 @@ class VoiceEngine:
             # YouTube
             (r'\b(?:you\s*two|you\s*too|you\s*tube|u\s*tube)\b', 'youtube'),
             # Jarvis
-            (r'\b(?:job\s*is|job\s*ish|jar\s*wish|jar\s*vis|values|service|sarvis|charvis|harvey|jervis|zarvis|tarvis|javis|jar\s*bes)\b', 'jarvis'),
+            (r'\b(?:job\s*is|job\s*ish|jar\s*wish|jar\s*vis|values|service|sarvis|charvis|harvey|jervis|zarvis|tarvis|javis|jar\s*bes|travis|davids)\b', 'jarvis'),
+            (r'^practice\s+(?=(?:open|close|quit|search|play|run|click|read|create|delete|find|set|what|mute|unmute)\b)', 'jarvis '),
+            (r'^(?:jarvis\s+)?search\s+(?:in|on)\s+(youtube|facebook|google|browser)\s+open$', r'open \1'),
             # Common apps & actions
             (r'\b(?:upen|opan|hoppen)\b', 'open'),
             (r'\b(?:crome|google\s*crome|chrom)\b', 'chrome'),
@@ -2149,10 +2247,76 @@ class SystemControl:
             logger.error(f"Open app error: {e}")
             return False
 
+    _SITE_TAB_KEYWORDS = {
+        "youtube": "youtube.com",
+        "facebook": "facebook.com",
+        "fb": "facebook.com",
+        "instagram": "instagram.com",
+        "google": "google.com",
+        "chatgpt": "chatgpt.com",
+        "github": "github.com",
+        "gmail": "mail.google.com",
+        "netflix": "netflix.com",
+        "reddit": "reddit.com",
+        "twitter": "x.com",
+        "x": "x.com",
+        "linkedin": "linkedin.com",
+    }
+
+    @classmethod
+    def _clean_close_target(cls, name: str) -> str:
+        t = name.lower().strip()
+        t = re.sub(r'^(?:the|my|this|current)\s+', '', t).strip()
+        t = re.sub(
+            r'\s+(?:from|in|on|inside)\s+(?:the\s+)?(?:google\s+chrome|chrome|safari|brave|browser|web\s+browser)(?:\s+app|\s+window|\s+tab)?$',
+            '', t
+        ).strip()
+        t = re.sub(r'\s+(?:app|application|tab|tabs|window|page|site|website)$', '', t).strip()
+        return t
+
+    @classmethod
+    def close_browser_tab_matching(cls, site_key: str) -> bool:
+        """Close all browser tabs in Google Chrome or Safari matching site_key (URL or title)."""
+        domain = cls._SITE_TAB_KEYWORDS.get(site_key, site_key)
+        script = f'''
+        set closedCount to 0
+        tell application "System Events"
+            if exists (process "Google Chrome") then
+                tell application "Google Chrome"
+                    repeat with w in windows
+                        set tabList to every tab of w
+                        repeat with t in tabList
+                            try
+                                set u to URL of t
+                                set ti to title of t
+                                if (u contains "{domain}") or (u contains "{site_key}") or (ti contains "{site_key}") then
+                                    close t
+                                    set closedCount to closedCount + 1
+                                end if
+                            end try
+                        end repeat
+                    end repeat
+                end tell
+            end if
+        end tell
+        return closedCount
+        '''
+        try:
+            r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=2.0)
+            if r.returncode == 0 and r.stdout.strip().isdigit() and int(r.stdout.strip()) > 0:
+                logger.info(f"Closed {r.stdout.strip()} Chrome tab(s) matching '{site_key}'")
+                return True
+        except Exception as e:
+            logger.debug(f"close_browser_tab_matching error: {e}")
+        return False
+
     @staticmethod
     def quit_app(name: str) -> bool:
-        """Quit the entire application using Command+Q."""
-        clean_target = name.strip()
+        """Quit the entire application using Command+Q (or close matching website tab if a website was named)."""
+        clean_target = SystemControl._clean_close_target(name)
+        if clean_target in SystemControl._SITE_TAB_KEYWORDS:
+            if SystemControl.close_browser_tab_matching(clean_target):
+                return True
         aliases = {
             "vs code": "Visual Studio Code",
             "vscode": "Visual Studio Code",
@@ -2160,6 +2324,7 @@ class SystemControl:
             "chrome": "Google Chrome",
             "google chrome": "Google Chrome",
             "web browser": "Google Chrome",
+            "browser": "Google Chrome",
             "safari": "Safari",
             "terminal": "Terminal",
             "iterm": "iTerm",
@@ -2177,7 +2342,7 @@ class SystemControl:
             "slack": "Slack",
             "zoom": "zoom.us",
         }
-        app_name = aliases.get(clean_target.lower(), clean_target)
+        app_name = aliases.get(clean_target, clean_target or name.strip())
         try:
             script = f'''
             tell application "{app_name}" to activate
@@ -2196,14 +2361,24 @@ class SystemControl:
 
     @staticmethod
     def close_window(name: str = "") -> bool:
-        """Close current window/tab by clicking the macOS Red X Button (AXCloseButton) or Command+W."""
-        clean_target = name.strip()
+        """Close current window/tab (or specific website tab in Chrome) via AppleScript / Red X Button / Command+W."""
+        clean_target = SystemControl._clean_close_target(name)
+
+        # 1. If the user asked to close a specific website ("close youtube", "close youtube app from chrome", "close facebook")
+        if clean_target in SystemControl._SITE_TAB_KEYWORDS:
+            if SystemControl.close_browser_tab_matching(clean_target):
+                return True
+            # If no tab matched (or Chrome active tab is open), close active Chrome tab
+            clean_target = "chrome"
+
         aliases = {
             "vs code": "Visual Studio Code",
             "vscode": "Visual Studio Code",
             "code": "Visual Studio Code",
             "chrome": "Google Chrome",
             "google chrome": "Google Chrome",
+            "browser": "Google Chrome",
+            "web browser": "Google Chrome",
             "safari": "Safari",
             "terminal": "Terminal",
             "iterm": "iTerm",
@@ -2214,7 +2389,7 @@ class SystemControl:
             "whatsapp": "WhatsApp",
             "notes": "Notes",
         }
-        app_name = aliases.get(clean_target.lower(), clean_target) if clean_target else ""
+        app_name = aliases.get(clean_target, clean_target) if clean_target else ""
         try:
             if app_name:
                 script = f'''
@@ -3322,20 +3497,31 @@ class CommandProcessor:
     #           v5.0 HANDLERS — Computer Use / Shell / Files / Web / Tasks
     # ══════════════════════════════════════════════════════════
 
-    # ── Computer Use (Vision → Click/Type/Scroll) ─────────────
+    # ── Computer Use (Fast Local DOM/AX + Vision Loop) ────────
 
     def _handle_computer_use(self, intent: Intent):
         if not self.cua:
             self.voice.speak("Computer use agent isn't available, Boss.")
             return
 
-        goal = intent.query.strip()
+        goal = (intent.query or intent.raw).strip()
         if not goal:
             self.voice.speak("What should I do on screen, Boss?")
             return
 
         self.gui.set_status("COMPUTER USE", "#FF6600")
         self.gui.log_message(f"🖥️ CUA: {goal}", "SYS")
+
+        # 1. Try instant local execution (<0.1s) before spawning a Vision LLM loop
+        if hasattr(self.cua, "_try_fast_local_action"):
+            fast_res = self.cua._try_fast_local_action(goal)
+            if fast_res is not None and fast_res.success:
+                msg = f"Done, Boss. {fast_res.description}"
+                self.gui.log_message(msg, "JARVIS")
+                self.voice.speak(msg)
+                self.gui.set_status("IDLE", "#00FFFF")
+                return
+
         self.voice.speak(f"On it, Boss. {goal}")
 
         def on_step(step, desc):
@@ -3367,35 +3553,18 @@ class CommandProcessor:
             return
 
         # Check if it's natural language or a direct command
-        if not any(cmd.startswith(c) for c in ("ls", "cd", "cat", "grep", "find", "git",
-                    "pip", "npm", "brew", "python", "node", "echo", "mkdir", "touch",
-                    "rm", "mv", "cp", "curl", "wget", "chmod", "open", "kill", "ps",
-                    "top", "df", "du", "head", "tail", "wc", "which", "man", "sudo")):
-            # Might be natural language — try to convert
-            parsed = self.shell.parse_natural_command(cmd)
-            if parsed:
-                self.voice.speak_sync(f"I'll run: {parsed}. Okay, Boss?")
-                if not ConfirmHelper.is_yes(self._listen_confirm()):
-                    self.voice.speak("Cancelled, Boss.")
-                    return
-                cmd = parsed
+        parsed = self.shell.parse_natural_command(cmd)
+        if parsed:
+            cmd = parsed
 
-        # Safety check
+        # Safety check — only block for truly dangerous (red) commands
         if CommandSafety:
             risk = CommandSafety.classify(cmd)
-            risk_desc = CommandSafety.get_risk_description(cmd, risk)
-
             if risk == "red":
                 self.gui.log_message(f"⚠️ DANGEROUS: {cmd}", "SYS")
                 if not self._ask_confirm(f"Boss, this is a high-risk command: {cmd}. Are you sure?"):
                     self.voice.speak("Command cancelled, Boss.")
                     return
-            elif risk == "yellow":
-                if not self._ask_confirm(f"Running {cmd}. Confirm, Boss?"):
-                    self.voice.speak("Cancelled, Boss.")
-                    return
-            else:
-                self.voice.speak(f"Running it, Boss.")
 
         self.gui.set_status("RUNNING CMD", "#FF9900")
         self.gui.log_message(f"$ {cmd}", "USER")
@@ -3419,15 +3588,20 @@ class CommandProcessor:
         content = intent.file_content.strip()
         query = intent.query.strip()
 
+        if not path and query and hasattr(self.files, "normalize_spoken_filename"):
+            path = self.files.normalize_spoken_filename(query)
+
         if sub == "create":
             if not path:
                 self.voice.speak("What should I name the file, Boss?")
                 return
-            if content:
+            if content or not query or query == path:
                 result = self.files.create_file(path, content)
             else:
-                result = self.files.generate_content(query or "empty file", path)
-            self.voice.speak(self.files.summarize_for_voice(result))
+                result = self.files.generate_content(query, path)
+            msg = self.files.summarize_for_voice(result)
+            self.gui.log_message(msg, "JARVIS")
+            self.voice.speak(msg)
 
         elif sub == "read":
             target = path or query
@@ -3865,7 +4039,7 @@ class Jarvis:
                     audio = self.main_queue.get(timeout=1)
                 except queue.Empty:
                     # User paused after a half command and never continued → run what we have
-                    if self._pending_text and (time.time() - self._pending_time) > 2.5:
+                    if self._pending_text and (time.time() - self._pending_time) > 1.5:
                         pending, self._pending_text = self._pending_text, ""
                         self._handle_text(pending)
                     if self.active_mode and (time.time() - self.active_since) > Config.SESSION_TIMEOUT:
@@ -3889,7 +4063,7 @@ class Jarvis:
                     continue
 
                 # ── Merge a sentence split by a natural pause ("open ..." + "youtube") ──
-                if self._pending_text and (time.time() - self._pending_time) < 6.0:
+                if self._pending_text and (time.time() - self._pending_time) < 5.0:
                     text = f"{self._pending_text} {text}".strip()
                 self._pending_text = ""
                 if self._is_incomplete(text):
@@ -3905,12 +4079,15 @@ class Jarvis:
                 logger.error(f"Main loop error: {e}", exc_info=True)
                 time.sleep(0.5)
 
-    # Words a command can't end on — the user paused mid-sentence
-    _DANGLING = {
+    # Action verbs are only incomplete when 1-2 words ("open", "youtube search")
+    _DANGLING_VERBS = {
         "open", "launch", "start", "close", "quit", "exit", "kill", "play", "search",
         "google", "find", "set", "message", "text", "send", "tell", "remind", "add",
-        "for", "to", "the", "a", "an", "and", "of", "on", "in", "with", "about", "my",
-        "turn", "switch", "go", "what", "whats", "what's", "how", "is", "me", "take", "note",
+        "turn", "switch", "go", "what", "whats", "what's", "how", "take", "run",
+    }
+    # Prepositions/conjunctions are incomplete up to 5 words ("search on youtube for", "set a timer for")
+    _DANGLING_PREPS = {
+        "for", "to", "the", "a", "an", "and", "of", "on", "in", "with", "about", "my", "from",
     }
 
     def _is_incomplete(self, text: str) -> bool:
@@ -3918,7 +4095,12 @@ class Jarvis:
         words = [w for w in words if w not in ("jarvis", "please", "um", "uh")]
         if not words:
             return False
-        return words[-1] in self._DANGLING and len(words) <= 6
+        last = words[-1]
+        if last in self._DANGLING_VERBS and len(words) <= 2:
+            return True
+        if last in self._DANGLING_PREPS and len(words) <= 5:
+            return True
+        return False
 
     def _handle_text(self, text: str):
         """Route one complete, transcribed user utterance."""

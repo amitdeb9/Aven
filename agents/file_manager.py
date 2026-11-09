@@ -83,19 +83,82 @@ class FileManager:
         self._api_key = api_key
         self._llm = get_llm()
 
-    # ── Safety ────────────────────────────────────────────────
+    # ── Safety & Smart Path Resolution ────────────────────────
+
+    FOLDER_ALIASES = {
+        "desktop": "~/Desktop",
+        "the desktop": "~/Desktop",
+        "my desktop": "~/Desktop",
+        "downloads": "~/Downloads",
+        "the downloads": "~/Downloads",
+        "my downloads": "~/Downloads",
+        "documents": "~/Documents",
+        "the documents": "~/Documents",
+        "my documents": "~/Documents",
+        "home": "~",
+        "home directory": "~",
+        "project": ".",
+        "current": ".",
+        "current directory": ".",
+        "current folder": ".",
+        "here": ".",
+    }
+
+    @classmethod
+    def normalize_spoken_filename(cls, raw: str) -> str:
+        """Convert spoken file names ('notes dot txt on desktop') into clean paths."""
+        s = raw.strip().strip("'\"")
+        # Convert spoken extensions: "notes dot txt" -> "notes.txt"
+        s = re.sub(r'\s+dot\s+(py|txt|md|json|js|ts|html|css|sh|csv|yaml|yml|log)\b', r'.\1', s, flags=re.IGNORECASE)
+        # Check for trailing location ("on desktop", "in downloads", "in documents")
+        loc_m = re.search(r'\s+(?:on|in|inside|at|from)\s+(?:the\s+|my\s+)?(desktop|downloads|documents|home|project|current\s+directory|current\s+folder)$', s, flags=re.IGNORECASE)
+        folder_prefix = ""
+        if loc_m:
+            loc_key = loc_m.group(1).lower()
+            folder_prefix = os.path.expanduser(cls.FOLDER_ALIASES.get(loc_key, "~"))
+            s = s[:loc_m.start()].strip()
+
+        # Strip conversational prefixes ("a file called", "file named", "the file", etc.)
+        s = re.sub(
+            r'^(?:a\s+|an\s+|the\s+)?(?:new\s+)?(?:file|folder|directory|document)\s+(?:called|named|with\s+name)?\s*',
+            '', s, flags=re.IGNORECASE
+        ).strip()
+        s = re.sub(r'^(?:called|named)\s+', '', s, flags=re.IGNORECASE).strip()
+
+        if s.lower() in cls.FOLDER_ALIASES:
+            return os.path.expanduser(cls.FOLDER_ALIASES[s.lower()])
+
+        if folder_prefix and s and not os.path.isabs(s):
+            return os.path.join(folder_prefix, s)
+        return s
 
     def _resolve_path(self, path: str) -> str:
-        """Resolve path, expanding ~ and making relative paths absolute."""
+        """Resolve path, expanding spoken folder aliases, ~, and relative paths."""
+        path = self.normalize_spoken_filename(path)
+        if not path or path == ".":
+            return os.path.realpath(os.getcwd())
+        if path.lower() in self.FOLDER_ALIASES:
+            path = self.FOLDER_ALIASES[path.lower()]
         if path.startswith("~"):
             path = os.path.expanduser(path)
         elif not os.path.isabs(path):
-            path = os.path.join(self._base_dir, path)
+            # Default relative file paths to current working directory if inside project, else base_dir
+            cwd = os.getcwd()
+            cand_cwd = os.path.join(cwd, path)
+            cand_base = os.path.join(self._base_dir, path)
+            if os.path.exists(cand_cwd):
+                path = cand_cwd
+            elif os.path.exists(cand_base):
+                path = cand_base
+            else:
+                path = cand_cwd
         return os.path.realpath(path)
 
     def _is_safe_path(self, path: str) -> bool:
         """Check if path is within safe boundaries."""
         resolved = self._resolve_path(path)
+        if resolved.startswith("/private/tmp") or resolved.startswith("/tmp"):
+            return True
         # Block protected directories
         for protected in self.PROTECTED_DIRS:
             if resolved.startswith(protected):
@@ -274,23 +337,37 @@ class FileManager:
             return FileOpResult(False, "list", resolved, str(e))
 
     def search_files(self, pattern: str, path: str = ".", max_results: int = 20) -> FileOpResult:
-        """Search for files by name pattern."""
+        """Search for files by name pattern using Spotlight (mdfind) first, then find."""
+        clean_pat = self.normalize_spoken_filename(pattern)
+        clean_pat = re.sub(r'^(?:find|search|look\s+for)\s+(?:file|files)?\s*', '', clean_pat, flags=re.IGNORECASE).strip()
         resolved = self._resolve_path(path)
 
         try:
-            # Use find command for speed
-            cmd = ["find", resolved, "-maxdepth", "5", "-name", f"*{pattern}*",
-                   "-not", "-path", "*/.*"]
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
-            files = [f.strip() for f in result.stdout.strip().split("\n") if f.strip()][:max_results]
+            files = []
+            # 1. Fast macOS Spotlight search (<0.04s)
+            try:
+                md_cmd = ["mdfind", "-onlyin", resolved, f"kMDItemFSName == '*{clean_pat}*'cd"]
+                md_res = subprocess.run(md_cmd, capture_output=True, text=True, timeout=2.0)
+                if md_res.returncode == 0 and md_res.stdout.strip():
+                    files = [f.strip() for f in md_res.stdout.strip().split("\n")
+                             if f.strip() and "/." not in f][:max_results]
+            except Exception:
+                pass
+
+            # 2. Fallback to find if Spotlight didn't return matches
+            if not files:
+                cmd = ["find", resolved, "-maxdepth", "4", "-iname", f"*{clean_pat}*",
+                       "-not", "-path", "*/.*"]
+                result = subprocess.run(cmd, capture_output=True, text=True, timeout=4.0)
+                files = [f.strip() for f in result.stdout.strip().split("\n") if f.strip()][:max_results]
 
             if not files:
                 return FileOpResult(True, "search", resolved,
-                                    f"No files found matching '{pattern}'")
+                                    f"No files found matching '{clean_pat}'")
 
             content = "\n".join(f"📄 {os.path.relpath(f, resolved)}" for f in files)
             return FileOpResult(True, "search", resolved,
-                                f"Found {len(files)} files matching '{pattern}'",
+                                f"Found {len(files)} file{'s' if len(files) != 1 else ''} matching '{clean_pat}'",
                                 content=content)
         except Exception as e:
             return FileOpResult(False, "search", resolved, str(e))
@@ -331,10 +408,10 @@ class FileManager:
     # ── AI-Powered File Content Generation ────────────────────
 
     def generate_content(self, description: str, filename: str) -> FileOpResult:
-        """Use AI to generate file content based on a description."""
+        """Use AI to generate file content based on a description, or create directly offline."""
         if not self._llm or not self._llm.is_available:
-            return FileOpResult(False, "generate", filename,
-                                "AI not available for content generation")
+            default_body = "" if description in ("", "empty file") else f"{description}\n"
+            return self.create_file(filename, default_body)
 
         try:
             ext = os.path.splitext(filename)[1].lower()
