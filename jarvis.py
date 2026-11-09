@@ -22,6 +22,7 @@ import random
 import urllib.parse
 import tempfile
 from datetime import datetime
+from collections import deque
 from typing import Optional, Dict, List, Tuple, Any
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -188,12 +189,12 @@ class Config:
     SAMPLE_RATE    = 16000
     CHUNK_SIZE     = 1024
     CHANNELS       = 1
-    SILENCE_THRESHOLD  = int(os.getenv("SILENCE_THRESHOLD", "180"))
-    MAX_SILENCE_CHUNKS = 14     # ~0.9s pause before processing (responsive, not sluggish)
-    MIN_SPEECH_CHUNKS  = 3      # ~0.2s speech to start recording
+    SILENCE_THRESHOLD  = int(os.getenv("SILENCE_THRESHOLD", "140"))
+    MAX_SILENCE_CHUNKS = 22     # ~1.4s pause before processing (allows natural speech without cut-off)
+    MIN_SPEECH_CHUNKS  = 2      # Fast trigger on speech start
     NOISE_FLOOR_ALPHA  = float(os.getenv("NOISE_FLOOR_ALPHA", "0.95"))
-    NOISE_MARGIN       = float(os.getenv("NOISE_MARGIN", "1.5"))
-    MIN_UTTERANCE_SECONDS = float(os.getenv("MIN_UTTERANCE_SECONDS", "0.3"))
+    NOISE_MARGIN       = float(os.getenv("NOISE_MARGIN", "1.35"))
+    MIN_UTTERANCE_SECONDS = float(os.getenv("MIN_UTTERANCE_SECONDS", "0.25"))
 
     # Session
     SESSION_TIMEOUT       = 20    # seconds of silence → back to idle
@@ -696,7 +697,7 @@ class IntentParser:
                 return Intent(action="open_app", app_name=app, query=app, raw=text)
 
         # ── 2. Web Search ────────────────────────────────────
-        search_match = re.search(r'^(?:search(?:\s+for)?|google|look\s+up|find(?:\s+online)?)\s+(.+)', t_clean)
+        search_match = re.search(r'^(?:search(?:\s+for)?|google|look\s+up|find(?:\s+online)?|share(?:\s+it)?\s+on\s+google(?:\s+for)?)\s+(.+)', t_clean)
         if search_match:
             q = search_match.group(1).strip()
             return Intent(action="web_search", query=q, raw=text)
@@ -1147,7 +1148,7 @@ class VoiceEngine:
                 best_of=3,
                 vad_filter=False,  # Mic loop already handles chunk isolation
                 condition_on_previous_text=False,
-                initial_prompt="Jarvis, open VS Code. Open YouTube. Open Chrome. Open Terminal. What time is it? Volume up. Lock screen. Run git status.",
+                initial_prompt="Jarvis, open VS Code. Close VS Code. Quit VS Code. Open YouTube. Open Chrome. Open web browser. Open Facebook. Close window. Quit application. What time is it? Volume up. Volume down. Mute. Unmute. Run git status.",
             )
             text = " ".join(s.text for s in segments).strip().lower()
             if text:
@@ -1167,6 +1168,11 @@ class VoiceEngine:
         # Normalize punctuation and commas first so words aren't glued to commas
         text = re.sub(r'[\s,.:;!?]+', ' ', text).strip()
         fixes = [
+            # Quit / Close speech errors
+            (r'\b(?:q\s*80|q\s*eighty|q\s*at|quid|quitt)\b', 'quit'),
+            (r'\b(?:close\s+close)\b', 'close'),
+            (r'\b(?:open\s+open)\b', 'open'),
+            (r'\b(?:quit|close)\s+being\b', 'quit vs code'),
             # VS Code variations
             (r'\b(?:base\s*boot|b\s*is\s*good|ps\s*code|please\s*good|piece\s*code|base\s*code|bs\s*code|v\s*s\s*code|we\s*s\s*code|vis\s*code|v\s*code|this\s*code|onb\s*is\s*good)\b', 'vs code'),
             # YouTube
@@ -1183,6 +1189,8 @@ class VoiceEngine:
             (r'\b(?:volumn|volumne)\b', 'volume'),
             (r'\bbrighteners\b', 'brightness'),
             (r'\bchat\s*(?:g\s*beat|g\s*p\s*t|gpt)\b', 'chatgpt'),
+            # Browser & Search
+            (r'\b(?:share\s+it\s+on\s+google|share\s+on\s+google)\s+(?:for\s+)?(.+)', r'search google for \1'),
         ]
         for pat, rep in fixes:
             text = re.sub(pat, rep, text, flags=re.IGNORECASE)
@@ -1293,6 +1301,7 @@ class VoiceEngine:
                     )
                     logger.info("🎤 Microphone active")
                     frames = []
+                    pre_buffer = deque(maxlen=6)  # ~380ms rolling buffer before speech starts
                     recording = speech_chunks = silence_chunks = 0
                     noise_floor = float(Config.SILENCE_THRESHOLD) * 0.65
                     min_chunks = max(4, int((Config.MIN_UTTERANCE_SECONDS * Config.SAMPLE_RATE) / Config.CHUNK_SIZE))
@@ -1300,7 +1309,7 @@ class VoiceEngine:
                     while self.is_listening:
                         data = stream.read(Config.CHUNK_SIZE, exception_on_overflow=False)
                         if self.is_speaking.is_set() or time.time() < self._mute_until:
-                            frames = []; recording = speech_chunks = silence_chunks = 0
+                            frames = []; pre_buffer.clear(); recording = speech_chunks = silence_chunks = 0
                             continue
 
                         arr  = np.frombuffer(data, dtype=np.int16)
@@ -1309,14 +1318,21 @@ class VoiceEngine:
 
                         if not recording and level < thresh:
                             noise_floor = noise_floor * Config.NOISE_FLOOR_ALPHA + level * (1 - Config.NOISE_FLOOR_ALPHA)
+                            pre_buffer.append(data)
 
                         if level > thresh:
-                            speech_chunks += 1; silence_chunks = 0; frames.append(data)
+                            speech_chunks += 1
+                            silence_chunks = 0
                             if not recording and speech_chunks >= Config.MIN_SPEECH_CHUNKS:
                                 recording = True
+                                # Prepend the pre_buffer so opening syllables are never clipped
+                                frames = list(pre_buffer)
+                            if recording:
+                                frames.append(data)
                         else:
                             if recording:
-                                silence_chunks += 1; frames.append(data)
+                                silence_chunks += 1
+                                frames.append(data)
                                 if silence_chunks >= Config.MAX_SILENCE_CHUNKS:
                                     if len(frames) >= min_chunks:
                                         audio = b"".join(frames)
@@ -1324,7 +1340,7 @@ class VoiceEngine:
                                             self._confirmation_cb(audio)
                                         else:
                                             self._main_cb(audio)
-                                    frames = []; recording = speech_chunks = silence_chunks = 0
+                                    frames = []; pre_buffer.clear(); recording = speech_chunks = silence_chunks = 0
                             else:
                                 speech_chunks = max(0, speech_chunks - 1)
 
@@ -2130,6 +2146,8 @@ class CommandProcessor:
             "visual studio code": "Visual Studio Code",
             "chrome": "Google Chrome",
             "google chrome": "Google Chrome",
+            "web browser": "Google Chrome",
+            "browser": "Google Chrome",
             "safari": "Safari",
             "terminal": "Terminal",
             "iterm": "iTerm",
@@ -2695,6 +2713,7 @@ class Jarvis:
     def _on_mic_toggle(self, mic_on: bool):
         """Called when mic is toggled from menu bar."""
         self._mic_on = mic_on
+        self.voice.is_listening = mic_on
         if mic_on:
             self.voice.speak("Microphone on, Boss.")
             self.gui.set_status("IDLE")
@@ -2763,36 +2782,38 @@ class Jarvis:
                 self.gui.log_message(text, "USER")
                 self.last_activity = time.time()
 
-                if not self.active_mode:
-                    if self._has_wake_word(text):
-                        self.active_mode  = True
-                        self.active_since = time.time()
-                        cmd = self._strip_wake(text)
-                        if cmd:
-                            self.gui.set_status("ACTIVE")
-                            self.processor.process(cmd)
-                            self.active_since = time.time()
-                            self.gui.set_status("LISTENING")
-                        else:
-                            self.voice.speak_sync("Yes Boss.")
-                            self.gui.set_status("LISTENING")
-                    elif any(text.startswith(w) for w in (
-                        "open ", "launch ", "start ", "search for ", "search ", "google ",
-                        "play ", "volume ", "mute", "unmute", "lock screen", "lock",
-                        "what time", "what date", "time is it"
-                    )):
-                        # Direct standard desktop commands also respond immediately
-                        self.active_mode  = True
+                has_wake = self._has_wake_word(text)
+                cmd = self._strip_wake(text) if has_wake else text
+
+                # If user only said the wake word ("Jarvis")
+                if has_wake and not cmd:
+                    self.active_mode = True
+                    self.active_since = time.time()
+                    self.voice.speak_sync("Yes Boss.")
+                    self.gui.set_status("LISTENING")
+                    continue
+
+                # If already in active conversation or user addressed Jarvis by name
+                if self.active_mode or has_wake:
+                    self.active_mode = True
+                    self.active_since = time.time()
+                    self.gui.set_status("ACTIVE")
+                    self.processor.process(cmd or text)
+                    self.gui.set_status("LISTENING")
+                else:
+                    # Not in active mode and no wake word: check if it's an actionable command
+                    # (e.g. "close vs code", "quit vs code", "open youtube", "mute", "what time is it")
+                    intent = self.intent_parser.parse(cmd)
+                    if intent.action != "chat":
+                        self.active_mode = True
                         self.active_since = time.time()
                         self.gui.set_status("ACTIVE")
-                        self.processor.process(text)
-                        self.active_since = time.time()
+                        self.processor.process(cmd)
                         self.gui.set_status("LISTENING")
-                else:
-                    self.processor.process(text)
-                    self.last_activity = time.time()
-                    self.active_since  = time.time()
-                    self.gui.set_status("LISTENING")
+                    else:
+                        # Non-command conversational background chatter without wake word → ignore safely
+                        logger.debug(f"Ignoring background conversation: {text}")
+                        self.gui.set_status("IDLE")
 
             except Exception as e:
                 logger.error(f"Main loop error: {e}", exc_info=True)
