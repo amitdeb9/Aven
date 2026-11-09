@@ -20,9 +20,11 @@ from typing import Optional, List, Tuple
 logger = logging.getLogger("jarvis")
 
 try:
-    import google.generativeai as genai
+    from llm_provider import get_llm
 except ImportError:
-    genai = None
+    import sys
+    sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from llm_provider import get_llm
 
 
 # ══════════════════════════════════════════════════════════════
@@ -161,31 +163,15 @@ class ShellExecutor:
 
     def __init__(self, api_key: str = "", summarize_model: str = "gemini-1.5-flash"):
         self._api_key = api_key
-        self._summarizer = None
+        self._summarize_model = summarize_model
+        self._llm = get_llm()
         self._history: List[ShellResult] = []
         self._running_proc: Optional[subprocess.Popen] = None
         self._lock = threading.Lock()
         self._cwd = self.WORKING_DIR
-        self._init_summarizer(summarize_model)
 
     def _init_summarizer(self, model: str):
-        if not genai or not self._api_key:
-            return
-        try:
-            genai.configure(api_key=self._api_key)
-            self._summarizer = genai.GenerativeModel(
-                model,
-                system_instruction=(
-                    "You summarize terminal/shell output for a voice assistant. "
-                    "Keep summaries under 2 sentences, natural and conversational. "
-                    "Mention key results, errors, or counts. "
-                    "Example: 'The command ran successfully. Found 42 files matching the pattern.' "
-                    "Or: 'Build failed with 3 errors in main.py, mostly import issues.'"
-                ),
-                generation_config={"temperature": 0.3, "max_output_tokens": 100},
-            )
-        except Exception as e:
-            logger.error(f"Shell summarizer init error: {e}")
+        pass
 
     # ── Execute ───────────────────────────────────────────────
 
@@ -306,16 +292,22 @@ class ShellExecutor:
             return f"Command {status}: {result.output}"
 
         # Long output — use AI to summarize
-        if self._summarizer:
+        if self._llm and self._llm.is_available:
             try:
+                system_prompt = (
+                    "You summarize terminal/shell output for a voice assistant. "
+                    "Keep summaries under 2 sentences, natural and conversational. "
+                    "Mention key results, errors, or counts."
+                )
                 prompt = (
                     f"Command: {result.command}\n"
                     f"Exit code: {result.exit_code}\n"
                     f"Output:\n{result.output[:2000]}\n\n"
                     "Summarize this for voice readback in 1-2 sentences."
                 )
-                response = self._summarizer.generate_content(prompt)
-                return response.text.strip()
+                summary = self._llm.generate(prompt=prompt, system_prompt=system_prompt, max_tokens=100)
+                if summary:
+                    return summary
             except Exception as e:
                 logger.error(f"Summarize error: {e}")
 
@@ -330,25 +322,23 @@ class ShellExecutor:
 
     def parse_natural_command(self, text: str, api_key: str = "") -> Optional[str]:
         """
-        Convert natural language to a shell command using Gemini.
+        Convert natural language to a shell command using LLM.
         e.g., "show me all python files" → "find . -name '*.py'"
         """
-        if not self._summarizer:
+        if not self._llm or not self._llm.is_available:
             return None
 
         try:
-            prompt = (
-                f"Convert this natural language request to a single macOS terminal command.\n"
-                f"Request: \"{text}\"\n"
-                f"Current directory: {self._cwd}\n\n"
-                f"Rules:\n"
-                f"- Return ONLY the command, nothing else\n"
-                f"- Use standard macOS/Unix commands\n"
-                f"- Prefer safe, read-only commands when possible\n"
-                f"- If the request is ambiguous, pick the most likely interpretation\n"
+            system_prompt = (
+                "Convert natural language request to a single macOS terminal command.\n"
+                "Return ONLY the command, nothing else. No markdown, no backticks.\n"
+                "Use standard macOS/Unix commands. Prefer safe, read-only commands."
             )
-            response = self._summarizer.generate_content(prompt)
-            cmd = response.text.strip()
+            prompt = (
+                f"Request: \"{text}\"\n"
+                f"Current directory: {self._cwd}"
+            )
+            cmd = self._llm.generate(prompt=prompt, system_prompt=system_prompt, max_tokens=60, temperature=0.1)
             # Strip any markdown/backticks
             cmd = re.sub(r'^```\w*\n?|```$', '', cmd).strip()
             return cmd if cmd else None

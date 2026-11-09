@@ -25,9 +25,11 @@ except ImportError:
     pyautogui = None
 
 try:
-    import google.generativeai as genai
+    from llm_provider import get_llm
 except ImportError:
-    genai = None
+    import sys
+    sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from llm_provider import get_llm
 
 
 @dataclass
@@ -77,29 +79,11 @@ class WebAgent:
     def __init__(self, api_key: str = "", computer_use_agent=None):
         self._api_key = api_key
         self._cua = computer_use_agent  # For vision-based page interaction
-        self._model = None
         self._browser_app = "Google Chrome"
-        self._init_model()
+        self._llm = get_llm()
 
     def _init_model(self):
-        if not genai or not self._api_key:
-            return
-        try:
-            genai.configure(api_key=self._api_key)
-            self._model = genai.GenerativeModel(
-                "gemini-1.5-flash",
-                system_instruction=(
-                    "You are a web browsing assistant. Parse user requests about web browsing "
-                    "and return JSON with the action to take.\n"
-                    "Actions: navigate, search, google, youtube_search, extract\n"
-                    "JSON format: {\"action\": \"...\", \"url\": \"...\", \"query\": \"...\", "
-                    "\"engine\": \"google\", \"description\": \"...\"}\n"
-                    "Return ONLY valid JSON."
-                ),
-                generation_config={"temperature": 0.1, "max_output_tokens": 200},
-            )
-        except Exception:
-            pass
+        pass
 
     # ── Navigation ────────────────────────────────────────────
 
@@ -319,7 +303,7 @@ class WebAgent:
 
     def summarize_page(self) -> str:
         """Summarize the current web page using AI."""
-        if not self._model:
+        if not self._llm or not self._llm.is_available:
             return "AI summarization not available."
 
         text = self.get_page_text()
@@ -330,13 +314,13 @@ class WebAgent:
             return "Couldn't extract page content."
 
         try:
+            system_prompt = "Summarize the given web page content in 2-3 sentences for voice readback."
             prompt = (
-                f"Summarize this web page in 2-3 sentences for voice readback:\n\n"
                 f"Title: {title}\nURL: {url}\n\n"
                 f"Content:\n{text[:3000]}"
             )
-            response = self._model.generate_content(prompt)
-            return response.text.strip()
+            summary = self._llm.generate(prompt=prompt, system_prompt=system_prompt, max_tokens=150)
+            return summary if summary else f"You're on {title or url or 'a web page'}."
         except Exception as e:
             logger.error(f"Page summarize error: {e}")
             return f"You're on {title or url or 'a web page'}."

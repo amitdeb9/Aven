@@ -34,9 +34,11 @@ except ImportError:
     pyautogui = None
 
 try:
-    import google.generativeai as genai
+    from llm_provider import get_llm
 except ImportError:
-    genai = None
+    import sys
+    sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from llm_provider import get_llm
 
 try:
     from PIL import Image
@@ -132,10 +134,10 @@ RULES:
 9. Coordinates are in screen pixels (NOT retina pixels). The screenshot shows the actual screen.
 10. Be patient — some UI operations take time to render."""
 
-    def __init__(self, api_key: str, vision_model: str = "gemini-1.5-flash"):
+    def __init__(self, api_key: str = "", vision_model: str = "gemini-1.5-flash"):
         self._api_key = api_key
         self._vision_model_name = vision_model
-        self._model = None
+        self._llm = get_llm()
         self._lock = threading.Lock()
         self._action_history: List[Dict] = []
         self._screen_size = (0, 0)
@@ -145,22 +147,11 @@ RULES:
         self._get_screen_size()
 
     def _init_model(self):
-        if not genai or not self._api_key:
-            logger.warning("Computer Use Agent: Gemini not available")
-            return
-        try:
-            genai.configure(api_key=self._api_key)
-            self._model = genai.GenerativeModel(
-                self._vision_model_name,
-                system_instruction=self._VISION_SYSTEM,
-                generation_config={
-                    "temperature": 0.1,
-                    "max_output_tokens": 500,
-                },
-            )
-            logger.info("🖥️  Computer Use Agent ready")
-        except Exception as e:
-            logger.error(f"Computer Use Agent init error: {e}")
+        self._llm = get_llm()
+        if self._llm.is_available:
+            logger.info(f"🖥️  Computer Use Agent ready (Provider: {self._llm.active_provider})")
+        else:
+            logger.info("🖥️  Computer Use Agent in offline standby")
 
     def _get_screen_size(self):
         """Get actual screen resolution (not retina)."""
@@ -204,12 +195,12 @@ RULES:
     # ── Vision Analysis ───────────────────────────────────────
 
     def _analyze_screen(self, screenshot: bytes, goal: str, step: int, history_summary: str) -> Optional[ScreenAction]:
-        """Send screenshot to Gemini Vision, get next action."""
-        if not self._model:
+        """Send screenshot to Vision LLM, get next action."""
+        if not self._llm or not self._llm.is_available:
             return None
 
+        raw = ""
         try:
-            image_part = self._screenshot_to_part(screenshot)
             prompt = (
                 f"GOAL: {goal}\n"
                 f"STEP: {step}/{self.MAX_ITERATIONS}\n"
@@ -219,8 +210,14 @@ RULES:
                 prompt += f"PREVIOUS ACTIONS:\n{history_summary}\n"
             prompt += "\nAnalyze the screenshot and decide the next action to achieve the goal."
 
-            response = self._model.generate_content([image_part, prompt])
-            raw = response.text.strip()
+            raw = self._llm.generate_vision(
+                prompt=prompt,
+                image_bytes=screenshot,
+                system_prompt=self._VISION_SYSTEM,
+                max_tokens=600,
+            )
+            if not raw:
+                return None
 
             # Strip markdown fences if present
             raw = re.sub(r"```(?:json)?|```", "", raw).strip()
@@ -332,11 +329,11 @@ RULES:
         Returns:
             TaskResult with success status and description
         """
-        if not self._model or not pyautogui:
+        if not self._llm or not self._llm.is_available or not pyautogui:
             return TaskResult(
                 success=False, steps_taken=0,
                 description="Computer use not available",
-                error="Gemini Vision or pyautogui not initialized"
+                error="LLM Vision or pyautogui not initialized"
             )
 
         self._running = True
@@ -456,21 +453,20 @@ RULES:
     def click_element(self, description: str) -> bool:
         """Take screenshot, find element matching description, click it."""
         screenshot = self._take_screenshot()
-        if not screenshot:
+        if not screenshot or not self._llm or not self._llm.is_available:
             return False
 
         try:
-            image_part = self._screenshot_to_part(screenshot)
             prompt = (
                 f"Find the UI element matching: '{description}'\n"
                 f"Screen size: {self._screen_size[0]}x{self._screen_size[1]}\n"
                 "Return JSON: {\"x\": <int>, \"y\": <int>, \"found\": true/false, \"description\": \"...\"}"
             )
-            response = self._model.generate_content([image_part, prompt])
-            raw = re.sub(r"```(?:json)?|```", "", response.text.strip()).strip()
+            raw = self._llm.generate_vision(prompt=prompt, image_bytes=screenshot, max_tokens=200)
+            raw = re.sub(r"```(?:json)?|```", "", raw.strip()).strip()
             data = json.loads(raw)
 
-            if data.get("found", False):
+            if data.get("found", False) and pyautogui:
                 pyautogui.click(data["x"], data["y"])
                 logger.info(f"🖱️  Quick-click: {description} at ({data['x']}, {data['y']})")
                 return True
@@ -485,18 +481,17 @@ RULES:
     def describe_screen(self, question: str = None) -> str:
         """Take screenshot and describe what's on screen."""
         screenshot = self._take_screenshot()
-        if not screenshot or not self._model:
-            return "Cannot see the screen right now."
+        if not screenshot or not self._llm or not self._llm.is_available:
+            return "Cannot see the screen right now (no vision model available)."
 
         try:
-            image_part = self._screenshot_to_part(screenshot)
             prompt = question or (
                 "Describe what is on this screen briefly and naturally. "
                 "Mention the active app, what the user seems to be working on, "
                 "and any notable UI elements. Keep it under 3 sentences."
             )
-            response = self._model.generate_content([image_part, prompt])
-            return response.text.strip()
+            resp = self._llm.generate_vision(prompt=prompt, image_bytes=screenshot, max_tokens=300)
+            return resp if resp else "Had trouble analyzing the screen."
         except Exception as e:
             logger.error(f"Describe screen error: {e}")
             return "Had trouble analyzing the screen."

@@ -21,9 +21,11 @@ from pathlib import Path
 logger = logging.getLogger("jarvis")
 
 try:
-    import google.generativeai as genai
+    from llm_provider import get_llm
 except ImportError:
-    genai = None
+    import sys
+    sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from llm_provider import get_llm
 
 
 @dataclass
@@ -79,20 +81,7 @@ class FileManager:
     def __init__(self, api_key: str = "", base_dir: str = None):
         self._base_dir = base_dir or os.path.expanduser("~")
         self._api_key = api_key
-        self._model = None
-        self._init_model()
-
-    def _init_model(self):
-        if not genai or not self._api_key:
-            return
-        try:
-            genai.configure(api_key=self._api_key)
-            self._model = genai.GenerativeModel(
-                "gemini-1.5-flash",
-                generation_config={"temperature": 0.1, "max_output_tokens": 200},
-            )
-        except Exception:
-            pass
+        self._llm = get_llm()
 
     # ── Safety ────────────────────────────────────────────────
 
@@ -343,20 +332,22 @@ class FileManager:
 
     def generate_content(self, description: str, filename: str) -> FileOpResult:
         """Use AI to generate file content based on a description."""
-        if not self._model:
+        if not self._llm or not self._llm.is_available:
             return FileOpResult(False, "generate", filename,
                                 "AI not available for content generation")
 
         try:
             ext = os.path.splitext(filename)[1].lower()
+            system_prompt = "Generate only the raw content for the requested file. Do not include markdown code block formatting or explanations unless asked."
             prompt = (
                 f"Generate the content for a file named '{filename}'.\n"
                 f"Description: {description}\n"
                 f"File extension: {ext}\n\n"
-                f"Return ONLY the file content, no explanation."
+                f"Return ONLY the file content."
             )
-            response = self._model.generate_content(prompt)
-            content = response.text.strip()
+            content = self._llm.generate(prompt=prompt, system_prompt=system_prompt, max_tokens=1000)
+            if not content:
+                return FileOpResult(False, "generate", filename, "AI returned empty content")
 
             # Strip markdown code fences if present
             content = re.sub(r'^```\w*\n?', '', content)

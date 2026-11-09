@@ -25,6 +25,8 @@ from datetime import datetime
 from typing import Optional, Dict, List, Tuple, Any
 from pathlib import Path
 from dataclasses import dataclass, field
+import warnings
+warnings.filterwarnings("ignore")
 
 # ══════════════════════════════════════════════════════════════
 #                    DEPENDENCY CHECK
@@ -51,10 +53,14 @@ except ImportError:
     WhisperModel = None
 
 try:
+    from llm_provider import get_llm
+except ImportError:
+    get_llm = None
+
+try:
     import google.generativeai as genai
     import google.generativeai.types as genai_types
 except ImportError:
-    _MISSING.append("google-generativeai")
     genai = None
     genai_types = None
 
@@ -305,6 +311,16 @@ class ConversationMemory:
         with self._lock:
             return [{"role": t.role, "parts": [t.text]} for t in self._turns]
 
+    def get_messages(self, max_turns: int = 4) -> List[Dict[str, str]]:
+        """Get standard messages list formatted for OpenAI/Ollama/OpenRouter/Gemini."""
+        with self._lock:
+            recent = self._turns[-(max_turns * 2):] if max_turns else self._turns
+            msgs = []
+            for t in recent:
+                role = "assistant" if t.role in ("model", "assistant") else "user"
+                msgs.append({"role": role, "content": t.text})
+            return msgs
+
     def clear(self):
         with self._lock:
             self._turns.clear()
@@ -458,11 +474,11 @@ class ContactManager:
 # ══════════════════════════════════════════════════════════════
 
 class ScreenReader:
-    """Takes a screenshot and analyzes it with Gemini Vision."""
+    """Takes a screenshot and analyzes it with Vision LLM (Ollama / OpenRouter / Gemini / Local)."""
 
-    def __init__(self, api_key: str):
+    def __init__(self, api_key: str = ""):
         self._api_key = api_key
-        self._model: Any = None
+        self._llm = get_llm() if get_llm else None
         self._last_analysis = ""
         self._last_time = 0.0
         self._cache_ttl = 8.0   # seconds before re-taking screenshot
@@ -470,14 +486,10 @@ class ScreenReader:
         self._init()
 
     def _init(self):
-        if not genai or not self._api_key:
-            return
-        try:
-            genai.configure(api_key=self._api_key)
-            self._model = genai.GenerativeModel(Config.VISION_MODEL)
-            logger.info("🖥️  Screen reader ready (Gemini Vision)")
-        except Exception as e:
-            logger.error(f"Screen reader init error: {e}")
+        if self._llm and self._llm.is_available:
+            logger.info(f"🖥️  Screen reader ready ({self._llm.active_provider})")
+        else:
+            logger.info("🖥️  Screen reader in standby mode")
 
     def _take_screenshot(self) -> Optional[bytes]:
         try:
@@ -491,8 +503,8 @@ class ScreenReader:
 
     def analyze(self, prompt: str = None) -> str:
         with self._lock:
-            if not self._model:
-                return "Screen reader is not available, Boss."
+            if not self._llm or not self._llm.is_available:
+                return "Screen reader is not available right now, Boss (no vision model active)."
 
             now = time.time()
             if not prompt and self._last_analysis and (now - self._last_time) < self._cache_ttl:
@@ -503,48 +515,37 @@ class ScreenReader:
                 return "Could not take screenshot, Boss."
 
             try:
-                image_part = {
-                    "inline_data": {
-                        "mime_type": "image/png",
-                        "data": base64.b64encode(data).decode()
-                    }
-                }
                 question = prompt or (
                     "Describe what is on this screen briefly and naturally, "
                     "like you are explaining to someone what they are working on. "
                     "Keep it under 3 sentences."
                 )
-                response = self._model.generate_content([image_part, question])
-                result = response.text.strip()
+                result = self._llm.generate_vision(prompt=question, image_bytes=data, max_tokens=250)
+                if not result:
+                    return "Could not analyze the screen right now, Boss."
 
                 if not prompt:
                     self._last_analysis = result
                     self._last_time = now
-
                 return result
             except Exception as e:
-                logger.error(f"Vision analysis error: {e}")
-                return "I had trouble analyzing the screen, Boss."
+                logger.error(f"Screen analyze error: {e}")
+                return "Screen analysis failed, Boss."
 
     def get_context_for_chat(self) -> str:
         """Get a brief screen context to inject into the AI prompt."""
-        if not self._model:
+        if not self._llm or not self._llm.is_available:
             return ""
         try:
             data = self._take_screenshot()
             if not data:
                 return ""
-            image_part = {
-                "inline_data": {
-                    "mime_type": "image/png",
-                    "data": base64.b64encode(data).decode()
-                }
-            }
-            response = self._model.generate_content([
-                image_part,
-                "In one short sentence, what is the user working on right now?"
-            ])
-            return response.text.strip()
+            resp = self._llm.generate_vision(
+                prompt="In one short sentence, what is the user working on right now?",
+                image_bytes=data,
+                max_tokens=60,
+            )
+            return resp.strip() if resp else ""
         except Exception:
             return ""
 
@@ -606,29 +607,16 @@ class IntentParser:
         "  'open chrome then navigate to gmail and check unread emails' → {\"action\":\"computer_use\",\"platform\":\"\",\"contact\":\"\",\"message_body\":\"\",\"app_name\":\"\",\"query\":\"open chrome, navigate to gmail, and check unread emails\",\"file_path\":\"\",\"file_content\":\"\",\"sub_action\":\"\"}\n"
     )
 
-    def __init__(self, api_key: str):
+    def __init__(self, api_key: str = ""):
         self._api_key = api_key
-        self._model: Any = None
+        self._llm = get_llm() if get_llm else None
         self._init()
 
     def _init(self):
-        if not genai or not self._api_key:
+        if self._llm and self._llm.is_available:
+            logger.info(f"🧠 Intent parser ready ({self._llm.active_provider})")
+        else:
             logger.info("🧠 Intent parser running in Fast Local Mode")
-            return
-        try:
-            genai.configure(api_key=self._api_key)
-            self._model = genai.GenerativeModel(
-                Config.INTENT_MODEL,
-                system_instruction=self._SYSTEM,
-                generation_config={
-                    "temperature": 0.05,
-                    "max_output_tokens": 200,
-                },
-            )
-            logger.info("🧠 Intent parser ready (Gemini)")
-        except Exception as e:
-            logger.warning(f"Intent parser init fallback ({e}) — using Fast Local Mode")
-            self._model = None
 
     def parse(self, text: str) -> Intent:
         text = text.lower().strip()
@@ -638,11 +626,16 @@ class IntentParser:
         if quick_intent.action != "chat":
             return quick_intent
 
-        # If rule-based didn't catch an exact action, try Gemini if available
-        if self._model:
+        # If rule-based didn't catch an exact action, try LLM if available
+        if self._llm and self._llm.is_available:
             try:
-                resp = self._model.generate_content(f'Command: "{text}"')
-                raw_json = resp.text.strip()
+                resp = self._llm.generate(
+                    prompt=f'Command: "{text}"',
+                    system_prompt=self._SYSTEM,
+                    temperature=0.05,
+                    max_tokens=200,
+                )
+                raw_json = resp.strip()
                 raw_json = re.sub(r"```(?:json)?|```", "", raw_json).strip()
                 data = json.loads(raw_json)
                 intent = Intent(
@@ -828,46 +821,22 @@ Speak as a confident, caring AI with actual personality — like JARVIS from Iro
     def __init__(self, memory: ConversationMemory, screen_reader: Optional['ScreenReader'] = None):
         self.memory  = memory
         self.screen  = screen_reader
-        self._model: Any = None
-        self._chat:  Any = None
+        self._llm    = get_llm() if get_llm else None
         self._lock   = threading.Lock()
         self._init()
 
     def _init(self):
-        if not genai or not Config.GEMINI_API_KEY:
-            logger.warning("Gemini AI disabled — using fallback responses")
-            return
-        try:
-            genai.configure(api_key=Config.GEMINI_API_KEY)
-            self._model = genai.GenerativeModel(
-                Config.CHAT_MODEL,
-                system_instruction=self._HUMAN_SYSTEM,
-                generation_config={
-                    "temperature": 0.85,
-                    "max_output_tokens": 200,
-                },
-                safety_settings=[
-                    {"category": c, "threshold": "BLOCK_ONLY_HIGH"}
-                    for c in [
-                        "HARM_CATEGORY_HARASSMENT",
-                        "HARM_CATEGORY_HATE_SPEECH",
-                        "HARM_CATEGORY_SEXUALLY_EXPLICIT",
-                        "HARM_CATEGORY_DANGEROUS_CONTENT",
-                    ]
-                ],
-            )
-            self._reset_chat()
-            logger.info(f"✅ AI Engine ready: {Config.CHAT_MODEL}")
-        except Exception as e:
-            logger.error(f"AI init error: {e}")
+        if self._llm and self._llm.is_available:
+            logger.info(f"✅ AI Engine ready: {self._llm.active_provider} ({self._llm.chat_model})")
+        else:
+            logger.info("AI Engine in offline mode — using fast local responses")
 
     def _reset_chat(self):
         """Start a fresh chat session."""
-        if self._model:
-            self._chat = self._model.start_chat(history=[])
+        pass
 
     def generate(self, prompt: str, inject_screen: bool = False) -> str:
-        if not self._model:
+        if not self._llm or not self._llm.is_available:
             return self._fallback(prompt)
 
         with self._lock:
@@ -880,19 +849,23 @@ Speak as a confident, caring AI with actual personality — like JARVIS from Iro
                     if ctx:
                         full_prompt = f"[Screen context: {ctx}]\n\nBoss says: {prompt}"
 
+                history = self.memory.get_messages(max_turns=4)
+                reply = self._llm.generate(
+                    prompt=full_prompt,
+                    system_prompt=self._HUMAN_SYSTEM,
+                    messages=history,
+                    temperature=0.85,
+                    max_tokens=250,
+                )
+                if not reply:
+                    return self._fallback(prompt)
+
                 self.memory.add("user", prompt)
-                response = self._chat.send_message(full_prompt)
-                reply = response.text.strip()
                 self.memory.add("assistant", reply)
                 return reply
 
             except Exception as e:
                 logger.error(f"AI generate error: {e}")
-                # Try resetting chat session
-                try:
-                    self._reset_chat()
-                except Exception:
-                    pass
                 return self._fallback(prompt)
 
     @staticmethod
@@ -2779,9 +2752,12 @@ def main():
     print(f"{Fore.CYAN}     Full Voice-Controlled Computer Agent")
     print(f"{Fore.CYAN}{'═' * 65}{Style.RESET_ALL}\n")
 
-    if not Config.GEMINI_API_KEY:
-        print(f"{Fore.RED}⚠️  GEMINI_API_KEY not set in .env file!")
-        print(f"    Create a .env file with: GEMINI_API_KEY=your_key_here{Style.RESET_ALL}\n")
+    llm = get_llm() if get_llm else None
+    if llm and llm.is_available:
+        print(f"{Fore.GREEN}🧠 ACTIVE AI BACKEND: {llm.active_provider.upper()} ({llm.chat_model}){Style.RESET_ALL}\n")
+    else:
+        print(f"{Fore.YELLOW}💡 AI MODE: Offline Fast Local Mode (instant desktop control & speech){Style.RESET_ALL}")
+        print(f"    To connect an LLM, configure AI_PROVIDER in .env (ollama, openrouter, google, huggingface, local)\n")
 
     print(f"{Fore.GREEN}🤖 AGENTS:{Style.RESET_ALL}")
     print(f"  🖥️  Computer Use  — See screen → Click/Type/Scroll (voice-controlled)")
