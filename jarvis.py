@@ -47,11 +47,19 @@ except ImportError:
     _MISSING.append("pyaudio")
     pyaudio = None
 
+import warnings
+warnings.filterwarnings("ignore", message=".*urllib3.*chardet.*")
+
 try:
     from faster_whisper import WhisperModel
 except ImportError:
     _MISSING.append("faster-whisper")
     WhisperModel = None
+
+try:
+    import speech_recognition as sr
+except ImportError:
+    sr = None
 
 try:
     from llm_provider import get_llm
@@ -184,6 +192,7 @@ class Config:
     VOICE_NAME = os.getenv("VOICE_NAME", "Alex")
     VOICE_RATE = int(os.getenv("VOICE_SPEED", "190"))
     STT_MODEL  = os.getenv("STT_MODEL", "small")   # small: accurate and fast on CPU
+    STT_LANGUAGE = os.getenv("STT_LANGUAGE", "en-IN")  # en-IN handles South Asian + Global English accents & names
 
     # Audio
     SAMPLE_RATE    = 16000
@@ -195,7 +204,7 @@ class Config:
     NOISE_MARGIN       = float(os.getenv("NOISE_MARGIN", "1.8"))
     # Neural voice activity detection (Silero) — robust to fans, typing, quiet voices
     VAD_START_PROB     = float(os.getenv("VAD_START_PROB", "0.5"))    # prob to treat a frame as speech
-    VAD_END_PROB       = float(os.getenv("VAD_END_PROB", "0.35"))     # lower prob keeps speech going (hysteresis)
+    VAD_END_PROB       = float(os.getenv("VAD_END_PROB", "0.20"))     # low hysteresis so soft ending words aren't clipped
     PRE_ROLL_SECONDS   = float(os.getenv("PRE_ROLL_SECONDS", "0.5"))  # audio kept before speech starts (no clipped first word)
     END_SILENCE_SECONDS = float(os.getenv("END_SILENCE_SECONDS", "1.0"))  # pause that ends a command
     MAX_UTTERANCE_SECONDS = float(os.getenv("MAX_UTTERANCE_SECONDS", "15"))
@@ -771,35 +780,36 @@ class IntentParser:
         def _extract_search_q(s: str, plat_pat: str) -> str:
             q = re.sub(
                 rf'^(?:(?:open|launch|go\s+to|in|on|at|from|using|use)\s+)?(?:the\s+)?(?:{plat_pat})\s+'
-                r'(?:and\s+)?(?:(?:search|look\s+up|find|play|watch|show)\s+)?(?:it\s+)?(?:for\s+|about\s+|on\s+|in\s+)?',
+                r'(?:and\s+)?(?:(?:search|look\s+up|find|play|watch|show|chat\s+with|chat|for)\s+)?(?:it\s+)?(?:for\s+|about\s+|on\s+|in\s+|with\s+)?',
                 '', s
             ).strip()
             q = re.sub(
-                r'^(?:(?:search|look\s+up|find|play|watch|show)\s+)(?:it\s+)?(?:for\s+|about\s+)?'
+                r'^(?:(?:search|look\s+up|find|play|watch|show|that\s*s|thats|it\s*s|its|chat\s+with|chat)\s+)(?:it\s+)?(?:for\s+|about\s+)?'
                 rf'(?:(?:on|in|at|from)\s+)?(?:the\s+)?(?:{plat_pat})\b\s*(?:for\s+|about\s+)?',
                 '', q
             ).strip()
             q = re.sub(
-                r'^(?:(?:search|look\s+up|find|play|watch|show)\s+)(?:it\s+)?(?:for\s+|about\s+)?',
+                r'^(?:(?:search|look\s+up|find|play|watch|show|that\s*s|thats|it\s*s|its|chat\s+with|chat)\s+)(?:it\s+)?(?:for\s+|about\s+)?',
                 '', q
             ).strip()
             q = re.sub(
-                rf'\s+(?:(?:on|in|at|from|using)\s+)?(?:the\s+)?(?:{plat_pat})$',
+                rf'\s+(?:(?:on|in|at|from|using|been)\s+)?(?:the\s+)?(?:{plat_pat})$',
                 '', q
             ).strip()
+            q = re.sub(r'^(?:that\s*s|thats)\s+been$', '', q).strip()
             return q
 
         _browser_pat = r'web\s+browser|browser|google\s+chrome|chrome|safari|google|web'
         _ends_browser = bool(re.search(rf'\b(?:on|in)\s+(?:the\s+)?(?:{_browser_pat})$', t_clean))
-        _ends_youtube = bool(re.search(r'\b(?:on|in)\s+youtube$', t_clean))
-        _ends_facebook = bool(re.search(r'\b(?:on|in)\s+(?:facebook|fb)$', t_clean))
+        _ends_youtube = bool(re.search(r'\b(?:on|in)\s+youtube$', t_clean) and not re.search(r'^(?:open|launch|close|quit)\s+(?:in\s+|on\s+)?youtube$', t_clean))
+        _ends_facebook = bool(re.search(r'\b(?:on|in)\s+(?:facebook|fb)$', t_clean) and not re.search(r'^(?:open|launch|close|quit)\s+(?:in\s+|on\s+)?(?:facebook|fb)$', t_clean))
 
         # YouTube Search: "youtube search X", "search youtube for X", "search on youtube X",
-        # "open youtube and search X", "search X on youtube", "play X on youtube"
+        # "open youtube and <anything>", "<anything> in youtube", "<anything> on youtube"
         if not _ends_browser and not _ends_facebook and (
-            re.search(r'^(?:(?:open|launch|go\s+to|in|on)\s+)?youtube\s+(?:and\s+)?(?:search|find|look\s+up|play|watch)\b', t_clean)
+            re.search(r'^(?:(?:open|launch|go\s+to|in|on)\s+)?youtube\s+(?:and\s+|for\s+|search\b|find\b|look\s+up\b|play\b|watch\b|show\b|chat\b)', t_clean)
             or re.search(r'^(?:search|find|look\s+up)\s+(?:it\s+)?(?:for\s+)?(?:(?:on|in)\s+)?youtube\b', t_clean)
-            or ( _ends_youtube and re.search(r'^(?:search|find|look\s+up|play|watch)\b', t_clean) )
+            or _ends_youtube
         ):
             q = _extract_search_q(t_clean, r'youtube')
             if q:
@@ -807,11 +817,11 @@ class IntentParser:
             return Intent(action="open_app", app_name="youtube", query="youtube", raw=text)
 
         # Facebook Search: "facebook search X", "search facebook for X", "search on facebook X",
-        # "open facebook and search X", "search X on facebook", "find X on facebook"
+        # "open facebook and <anything>", "<anything> in facebook", "<anything> on facebook"
         if not _ends_browser and not _ends_youtube and (
-            re.search(r'^(?:(?:open|launch|go\s+to|in|on)\s+)?(?:facebook|fb)\s+(?:and\s+)?(?:search|find|look\s+up)\b', t_clean)
+            re.search(r'^(?:(?:open|launch|go\s+to|in|on)\s+)?(?:facebook|fb)\s+(?:and\s+|for\s+|search\b|find\b|look\s+up\b|show\b|chat\b)', t_clean)
             or re.search(r'^(?:search|find|look\s+up)\s+(?:it\s+)?(?:for\s+)?(?:(?:on|in)\s+)?(?:facebook|fb)\b', t_clean)
-            or ( _ends_facebook and re.search(r'^(?:search|find|look\s+up)\b', t_clean) )
+            or _ends_facebook
         ):
             q = _extract_search_q(t_clean, r'facebook|fb')
             if q:
@@ -820,15 +830,15 @@ class IntentParser:
 
         # Browser / Google / Web Search: "browser search X", "search browser for X",
         # "search in browser X", "google search X", "search on google X",
-        # "open browser and search X", "search X on google", "search for X", "google X"
+        # "open browser and <anything>", "<anything> on google", "<anything> in browser"
         if (
-            re.search(rf'^(?:(?:open|launch|go\s+to|in|on)\s+)?(?:the\s+)?(?:{_browser_pat})\s+(?:and\s+)?(?:search|find|look\s+up)\b', t_clean)
+            re.search(rf'^(?:(?:open|launch|go\s+to|in|on)\s+)?(?:the\s+)?(?:{_browser_pat})\s+(?:and\s+|for\s+|search\b|find\b|look\s+up\b)', t_clean)
             or re.search(rf'^(?:search|find|look\s+up)\s+(?:it\s+)?(?:for\s+)?(?:(?:on|in)\s+)?(?:the\s+)?(?:{_browser_pat})\b', t_clean)
-            or ( _ends_browser and re.search(r'^(?:search|find|look\s+up)\b', t_clean) )
+            or _ends_browser
         ):
             q = _extract_search_q(t_clean, _browser_pat)
             if q:
-                return Intent(action="web_search", query=q, raw=text)
+                return Intent(action="web_search", platform="browser", query=q, raw=text)
             return Intent(action="open_app", app_name="Google Chrome", query="Google Chrome", raw=text)
 
         # ── 1. App & URL Opening ─────────────────────────────
@@ -852,7 +862,8 @@ class IntentParser:
         search_match = re.search(r'^(?:search(?:\s+online)?(?:\s+for)?|google|look\s+up|find\s+online(?:\s+for)?)\s+(.+)', t_clean)
         if search_match:
             q = search_match.group(1).strip()
-            return Intent(action="web_search", query=q, raw=text)
+            plat = "browser" if t_clean.startswith("google ") else "generic"
+            return Intent(action="web_search", platform=plat, query=q, raw=text)
 
         # ── 3. Media & Playback ──────────────────────────────
         if any(w in t_clean for w in ("pause music", "pause song", "stop music", "resume music", "resume song", "pause", "resume", "play pause", "toggle music")):
@@ -1330,6 +1341,7 @@ class VoiceEngine:
         self._use_confirmation = threading.Event()
         self._main_cb = None
         self._confirmation_cb = None
+        self._sr_recognizer = sr.Recognizer() if sr else None
 
         try:
             self.vad: Optional[StreamingVAD] = StreamingVAD()
@@ -1339,6 +1351,8 @@ class VoiceEngine:
             logger.warning(f"Silero VAD unavailable ({e}) — falling back to energy detection")
 
         logger.info(f"✅ Whisper ready: {Config.STT_MODEL} ({device}/{compute})")
+        if self._sr_recognizer:
+            logger.info(f"✅ Hybrid STT ready: Google Speech ({Config.STT_LANGUAGE}) + Whisper offline fallback")
 
     @staticmethod
     def _best_device() -> Tuple[str, str]:
@@ -1362,50 +1376,81 @@ class VoiceEngine:
         if peak > 1e-4:
             # Boost quiet / far-from-mic speech (max 12x), never clip loud speech
             audio = audio * min(0.9 / peak, 12.0)
-        pad = np.zeros(int(0.2 * Config.SAMPLE_RATE), dtype=np.float32)
+        pad = np.zeros(int(0.25 * Config.SAMPLE_RATE), dtype=np.float32)
         return np.concatenate([pad, audio, pad])
+
+    def _transcribe_google(self, audio_bytes: bytes) -> str:
+        """Primary high-accuracy STT using Google Speech Recognition (en-IN / Global English).
+        Understands accents, YouTube creator names, and Facebook names with near-100% accuracy.
+        Automatically returns '' if offline so Whisper handles it seamlessly."""
+        if not self._sr_recognizer:
+            return ""
+        try:
+            arr = np.frombuffer(audio_bytes, dtype=np.int16).astype(np.float32)
+            if arr.size < int(0.25 * Config.SAMPLE_RATE):
+                return ""
+            arr = arr - float(np.mean(arr))
+            peak = float(np.max(np.abs(arr)))
+            if peak > 3.0:
+                arr = np.clip(arr * min(28000.0 / peak, 10.0), -32767, 32767)
+            norm_bytes = arr.astype(np.int16).tobytes()
+            pad = np.zeros(int(0.25 * Config.SAMPLE_RATE), dtype=np.int16).tobytes()
+            audio_data = sr.AudioData(pad + norm_bytes + pad, Config.SAMPLE_RATE, 2)
+            txt = self._sr_recognizer.recognize_google(audio_data, language=Config.STT_LANGUAGE)
+            return (txt or "").strip()
+        except Exception:
+            return ""
 
     def transcribe(self, audio_bytes: bytes) -> str:
         try:
             t0 = time.time()
-            audio_np = self._prepare_audio(audio_bytes)
-            if audio_np.size < int(0.3 * Config.SAMPLE_RATE):
+            dur = len(audio_bytes) / 2 / Config.SAMPLE_RATE
+            if dur < 0.25:
                 return ""
-            segments, info = self.whisper.transcribe(
-                audio_np,
-                task="transcribe",
-                language="en",
-                beam_size=5,
-                best_of=5,
-                temperature=[0.0, 0.2, 0.4],
-                vad_filter=False,  # Mic loop already isolates speech with Silero VAD
-                condition_on_previous_text=False,
-                without_timestamps=True,
-                no_speech_threshold=0.6,
-                log_prob_threshold=-1.0,
-                compression_ratio_threshold=2.4,
-                initial_prompt=self._STT_PROMPT,
-                hotwords=self._STT_HOTWORDS,
-            )
-            kept = []
-            for s in segments:
-                # Drop segments Whisper itself thinks are noise / made up
-                if s.no_speech_prob > 0.6 and s.avg_logprob < -0.7:
-                    continue
-                if s.avg_logprob < -1.25 or s.compression_ratio > 2.6:
-                    continue
-                kept.append(s.text)
-            raw = " ".join(kept).strip()
+
+            # 1. Try Hybrid Primary STT (Google Speech Recognition en-IN)
+            raw = self._transcribe_google(audio_bytes)
+            engine = "Google"
+
+            # 2. Fallback to Local Offline Whisper if offline or empty
+            if not raw:
+                engine = "Whisper"
+                audio_np = self._prepare_audio(audio_bytes)
+                segments, info = self.whisper.transcribe(
+                    audio_np,
+                    task="transcribe",
+                    language="en",
+                    beam_size=5,
+                    best_of=5,
+                    temperature=[0.0, 0.2, 0.4],
+                    vad_filter=False,
+                    condition_on_previous_text=False,
+                    without_timestamps=True,
+                    no_speech_threshold=0.6,
+                    log_prob_threshold=-1.0,
+                    compression_ratio_threshold=2.4,
+                    initial_prompt=self._STT_PROMPT,
+                )
+                kept = []
+                for s in segments:
+                    if s.no_speech_prob > 0.6 and s.avg_logprob < -0.7:
+                        continue
+                    if s.avg_logprob < -1.25 or s.compression_ratio > 2.6:
+                        continue
+                    kept.append(s.text)
+                raw = " ".join(kept).strip()
+
             text = raw.lower()
             if text:
                 text = self._fix_common_errors(text)
-            dur = len(audio_bytes) / 2 / Config.SAMPLE_RATE
-            logger.info(f"🗣️ Heard: '{raw}' → '{text}' ({dur:.1f}s audio, STT {time.time() - t0:.2f}s)")
+            logger.info(f"🗣️ Heard [{engine}]: '{raw}' → '{text}' ({dur:.1f}s audio, STT {time.time() - t0:.2f}s)")
             # Filter out hallucinations (very short or classic noise phrases)
             if len(text) <= 2 or text in self._HALLUCINATIONS:
                 return ""
-            # Echo of the prompt itself = Whisper hallucinating on unclear audio
-            if len(text) > 40 and text in self._fix_common_errors(self._STT_PROMPT.lower()):
+            # Echo of the prompt/hotwords = Whisper hallucinating on unclear audio
+            prompt_norm = self._fix_common_errors(self._STT_PROMPT.lower())
+            hotwords_norm = self._fix_common_errors(self._STT_HOTWORDS.lower())
+            if len(text.split()) >= 3 and (text in prompt_norm or text in hotwords_norm):
                 return ""
             return text
         except Exception as e:
@@ -1445,6 +1490,9 @@ class VoiceEngine:
             (r'\b(?:facbook|face\s*book|face\s*hook|phase\s*book|f\s*b)\b', 'facebook'),
             (r'\b(?:you\s*two|you\s*too|you\s*tube|u\s*tube|your\s*tube|utube|youtub)\b', 'youtube'),
             (r'\b(?:goggle|gugal|googol)\b', 'google'),
+            (r'\bmr\s+indian\s+(?:icarus|hector|hecarim|hiker|hack|actor|acker)\b', 'mr indian hacker'),
+            (r'\b(?:open\s+youtube\s+and\s+)(?:chat\s+with|chat|that\'?s|thats)\b', 'open youtube and search'),
+            (r'^(?:jarvis\s+)?(?:that\'?s|thats|it\'?s|its|chat\s+with)\s+(.+?)\s+(?:in|on|been)\s+(youtube|facebook|google|browser)\b', r'search \1 on \2'),
             (r'\b(?:share|shirt|church|surge|charge|such|short|sort|source|fetch|scratch)\s+(?:it\s+)?(?:on|in|for)\s+(google|youtube|facebook|browser|web|chrome)\b', r'search on \1'),
             (r'\b(?:share|shirt|church|surge|charge|such|short|sort|source|fetch|scratch)\s+(google|youtube|facebook|browser|web|chrome)\b', r'search \1'),
             (r'\b(google|youtube|facebook|browser|web|chrome)\s+(?:share|shirt|church|surge|charge|such|short|sort|source|fetch|scratch)\b', r'\1 search'),
@@ -1618,7 +1666,7 @@ class UtteranceSegmenter:
         self.end_silence_n = max(8, int(Config.END_SILENCE_SECONDS / fs))
         self.max_frames   = int(Config.MAX_UTTERANCE_SECONDS / fs)
         self.min_speech_n = max(3, int(Config.MIN_UTTERANCE_SECONDS / fs))
-        self.tail_keep_n  = int(0.3 / fs)
+        self.tail_keep_n  = int(0.85 / fs)
         self.noise_floor  = float(Config.SILENCE_THRESHOLD) * 0.5
         self.reset()
 
@@ -3119,6 +3167,8 @@ class CommandProcessor:
 
         for key, (label, url) in url_map.items():
             if target == key or target == f"{key}.com" or (len(key) > 2 and re.search(rf'\b{re.escape(key)}\b', target)):
+                if key in ("youtube", "facebook", "google"):
+                    self._last_site = {"name": key, "time": time.time()}
                 self.voice.speak(f"Opening {label}, Boss.")
                 self.gui.log_message(f"🌐 Opening {label} ({url})", "JARVIS")
                 self.sys.open_url(url)
@@ -3496,6 +3546,18 @@ class CommandProcessor:
             self._handle_youtube_search(intent)
             return
 
+        # Context-aware search: if user just opened YouTube or Facebook within 90s and said
+        # "search <query>" without specifying "browser"/"google", search on that active site!
+        last_site = getattr(self, "_last_site", {"name": "", "time": 0.0})
+        if intent.platform == "generic" and (time.time() - last_site.get("time", 0.0)) < 90.0:
+            if last_site.get("name") == "youtube":
+                self._handle_youtube_search(intent)
+                return
+            elif last_site.get("name") == "facebook":
+                self._handle_facebook_search(intent)
+                return
+
+        self._last_site = {"name": "google", "time": time.time()}
         self.gui.log_message(f"🔍 Browser Search: {query}", "JARVIS")
         self.sys.search_browser(query)
         self.voice.speak(f"Searching browser for {query}, Boss.")
@@ -3507,6 +3569,7 @@ class CommandProcessor:
             self.voice.speak("What should I search for on YouTube, Boss?")
             return
 
+        self._last_site = {"name": "youtube", "time": time.time()}
         self.gui.log_message(f"🎬 YouTube Search: {query}", "JARVIS")
         self.sys.search_youtube(query)
         self.voice.speak(f"Searching YouTube for {query}, Boss.")
@@ -3518,6 +3581,7 @@ class CommandProcessor:
             self.voice.speak("What should I search for on Facebook, Boss?")
             return
 
+        self._last_site = {"name": "facebook", "time": time.time()}
         self.gui.log_message(f"📘 Facebook Search: {query}", "JARVIS")
         self.sys.search_facebook(query)
         self.voice.speak(f"Searching Facebook for {query}, Boss.")
