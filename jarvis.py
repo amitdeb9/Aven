@@ -689,6 +689,10 @@ class IntentParser:
             elif t_clean == wake:
                 return Intent(action="chat", query="hello", raw=text)
 
+        # Strip polite conversational wrappers
+        t_clean = re.sub(r'^(?:please|can\s+you|could\s+you|would\s+you)\s+', '', t_clean).strip()
+        t_clean = re.sub(r'\s+please$', '', t_clean).strip()
+
         # ── Daily Human Tools (checked first — very specific phrases) ──
         if re.search(r'\b(?:cancel|stop|clear|delete)\s+(?:the\s+|all\s+|my\s+)?timers?\b', t_clean):
             return Intent(action="cancel_timer", raw=text)
@@ -710,7 +714,7 @@ class IntentParser:
         if todo_m:
             return Intent(action="add_todo", query=todo_m.group(1).strip(), raw=text)
         weather_m = re.search(r'\b(?:weather|temperature|forecast)\b(?:.*?\b(?:in|at|for)\s+([a-z ]+))?', t_clean)
-        if weather_m and not t_clean.startswith(("search", "google", "open")):
+        if weather_m and not any(w in t_clean for w in ("search", "google", "browser", "youtube", "facebook", "open")):
             return Intent(action="weather", query=(weather_m.group(1) or "").replace("today", "").replace("now", "").strip(), raw=text)
         if re.search(r'\b(?:disk\s*space|storage\s*(?:left|space|status)?|disk\s*usage|free\s*space)\b', t_clean) and "open" not in t_clean:
             return Intent(action="disk_space", raw=text)
@@ -762,6 +766,70 @@ class IntentParser:
                 return Intent(action="close_window", app_name="", query=target, raw=text)
             return Intent(action="close_window", app_name=target, query=target, raw=text)
 
+        # ── 1A. Browser Search, YouTube Search & Facebook Search (checked BEFORE open_app) ──
+        def _extract_search_q(s: str, plat_pat: str) -> str:
+            q = re.sub(
+                rf'^(?:(?:open|launch|go\s+to|in|on|at|from|using|use)\s+)?(?:the\s+)?(?:{plat_pat})\s+'
+                r'(?:and\s+)?(?:(?:search|look\s+up|find|play|watch|show)\s+)?(?:it\s+)?(?:for\s+|about\s+|on\s+|in\s+)?',
+                '', s
+            ).strip()
+            q = re.sub(
+                r'^(?:(?:search|look\s+up|find|play|watch|show)\s+)(?:it\s+)?(?:for\s+|about\s+)?'
+                rf'(?:(?:on|in|at|from)\s+)?(?:the\s+)?(?:{plat_pat})\b\s*(?:for\s+|about\s+)?',
+                '', q
+            ).strip()
+            q = re.sub(
+                r'^(?:(?:search|look\s+up|find|play|watch|show)\s+)(?:it\s+)?(?:for\s+|about\s+)?',
+                '', q
+            ).strip()
+            q = re.sub(
+                rf'\s+(?:(?:on|in|at|from|using)\s+)?(?:the\s+)?(?:{plat_pat})$',
+                '', q
+            ).strip()
+            return q
+
+        _browser_pat = r'web\s+browser|browser|google\s+chrome|chrome|safari|google|web'
+        _ends_browser = bool(re.search(rf'\b(?:on|in)\s+(?:the\s+)?(?:{_browser_pat})$', t_clean))
+        _ends_youtube = bool(re.search(r'\b(?:on|in)\s+youtube$', t_clean))
+        _ends_facebook = bool(re.search(r'\b(?:on|in)\s+(?:facebook|fb)$', t_clean))
+
+        # YouTube Search: "youtube search X", "search youtube for X", "search on youtube X",
+        # "open youtube and search X", "search X on youtube", "play X on youtube"
+        if not _ends_browser and not _ends_facebook and (
+            re.search(r'^(?:(?:open|launch|go\s+to|in|on)\s+)?youtube\s+(?:and\s+)?(?:search|find|look\s+up|play|watch)\b', t_clean)
+            or re.search(r'^(?:search|find|look\s+up)\s+(?:it\s+)?(?:for\s+)?(?:(?:on|in)\s+)?youtube\b', t_clean)
+            or ( _ends_youtube and re.search(r'^(?:search|find|look\s+up|play|watch)\b', t_clean) )
+        ):
+            q = _extract_search_q(t_clean, r'youtube')
+            if q:
+                return Intent(action="youtube_search", query=q, raw=text)
+            return Intent(action="open_app", app_name="youtube", query="youtube", raw=text)
+
+        # Facebook Search: "facebook search X", "search facebook for X", "search on facebook X",
+        # "open facebook and search X", "search X on facebook", "find X on facebook"
+        if not _ends_browser and not _ends_youtube and (
+            re.search(r'^(?:(?:open|launch|go\s+to|in|on)\s+)?(?:facebook|fb)\s+(?:and\s+)?(?:search|find|look\s+up)\b', t_clean)
+            or re.search(r'^(?:search|find|look\s+up)\s+(?:it\s+)?(?:for\s+)?(?:(?:on|in)\s+)?(?:facebook|fb)\b', t_clean)
+            or ( _ends_facebook and re.search(r'^(?:search|find|look\s+up)\b', t_clean) )
+        ):
+            q = _extract_search_q(t_clean, r'facebook|fb')
+            if q:
+                return Intent(action="facebook_search", query=q, raw=text)
+            return Intent(action="open_app", app_name="facebook", query="facebook", raw=text)
+
+        # Browser / Google / Web Search: "browser search X", "search browser for X",
+        # "search in browser X", "google search X", "search on google X",
+        # "open browser and search X", "search X on google", "search for X", "google X"
+        if (
+            re.search(rf'^(?:(?:open|launch|go\s+to|in|on)\s+)?(?:the\s+)?(?:{_browser_pat})\s+(?:and\s+)?(?:search|find|look\s+up)\b', t_clean)
+            or re.search(rf'^(?:search|find|look\s+up)\s+(?:it\s+)?(?:for\s+)?(?:(?:on|in)\s+)?(?:the\s+)?(?:{_browser_pat})\b', t_clean)
+            or ( _ends_browser and re.search(r'^(?:search|find|look\s+up)\b', t_clean) )
+        ):
+            q = _extract_search_q(t_clean, _browser_pat)
+            if q:
+                return Intent(action="web_search", query=q, raw=text)
+            return Intent(action="open_app", app_name="Google Chrome", query="Google Chrome", raw=text)
+
         # ── 1. App & URL Opening ─────────────────────────────
         open_match = re.search(r'^(?:open|launch|start|go\s+to|visit|bring\s+up)\s+(.+)', t_clean)
         if open_match:
@@ -773,22 +841,17 @@ class IntentParser:
             "chrome", "google chrome", "safari", "terminal", "iterm",
             "finder", "spotify", "discord", "telegram", "whatsapp",
             "calculator", "notes", "calendar", "messages", "settings",
-            "github", "gmail", "google", "chatgpt"
+            "github", "gmail", "google", "chatgpt", "facebook", "browser", "web browser"
         )
         for app in direct_apps:
             if t_clean == app or t_clean == f"open {app}":
                 return Intent(action="open_app", app_name=app, query=app, raw=text)
 
-        # ── 2. Web Search ────────────────────────────────────
-        search_match = re.search(r'^(?:search(?:\s+for)?|google|look\s+up|find(?:\s+online)?|share(?:\s+it)?\s+on\s+google(?:\s+for)?)\s+(.+)', t_clean)
+        # ── 2. General Web Search ────────────────────────────
+        search_match = re.search(r'^(?:search(?:\s+online)?(?:\s+for)?|google|look\s+up|find\s+online(?:\s+for)?)\s+(.+)', t_clean)
         if search_match:
             q = search_match.group(1).strip()
             return Intent(action="web_search", query=q, raw=text)
-
-        if "youtube" in t_clean and any(w in t_clean for w in ("search", "find")):
-            q = re.sub(r'\b(?:youtube|search|find|play|on|for)\b', '', t_clean).strip()
-            if q:
-                return Intent(action="web_search", query=f"site:youtube.com {q}", raw=text)
 
         # ── 3. Media & Playback ──────────────────────────────
         if any(w in t_clean for w in ("pause music", "pause song", "stop music", "resume music", "resume song", "pause", "resume", "play pause", "toggle music")):
@@ -1236,9 +1299,12 @@ class StreamingVAD:
 class VoiceEngine:
     # Short vocabulary prompt: biases Whisper toward Jarvis words without making it
     # hallucinate whole command sentences on noise (long prompts cause that).
-    _STT_PROMPT = ("Jarvis, open VS Code, quit VS Code, close window, YouTube, Chrome, Safari, "
-                   "WhatsApp, Telegram, Spotify, ChatGPT, screenshot, volume, brightness, timer, to-do.")
-    _STT_HOTWORDS = "Jarvis VS Code YouTube Chrome WhatsApp Spotify ChatGPT"
+    _STT_PROMPT = (
+        "Jarvis, open VS Code, quit VS Code, close window, browser search, YouTube search, "
+        "Facebook search, Google search, Chrome, Safari, WhatsApp, Telegram, Spotify, ChatGPT, "
+        "screenshot, volume, brightness, timer, weather."
+    )
+    _STT_HOTWORDS = "Jarvis VS Code YouTube Facebook Chrome WhatsApp Spotify ChatGPT browser search"
     # Classic Whisper hallucinations produced on silence/noise
     _HALLUCINATIONS = {
         "you", "the", "a", "i", "so", "and", "but", "it", "um", "uh", "hmm", "oh",
@@ -1371,9 +1437,16 @@ class VoiceEngine:
             (r'\b(?:volumn|volumne)\b', 'volume'),
             (r'\bbrighteners\b', 'brightness'),
             (r'\bchat\s*(?:g\s*beat|g\s*p\s*t|gpt)\b', 'chatgpt'),
-            # Browser & Search
+            # Browser, YouTube & Facebook Search speech errors
+            (r'\b(?:sreach|srach|srech|serch|sarch|sharch|searh|seach|scarch)\b', 'search'),
+            (r'\b(?:brouser|brawser|browzer|bowser|browsr|brower)\b', 'browser'),
+            (r'\b(?:facbook|face\s*book|face\s*hook|phase\s*book|f\s*b)\b', 'facebook'),
+            (r'\b(?:you\s*two|you\s*too|you\s*tube|u\s*tube|your\s*tube|utube|youtub)\b', 'youtube'),
+            (r'\b(?:goggle|gugal|googol)\b', 'google'),
+            (r'\b(?:share|shirt|church|surge|charge|such|short|sort|source|fetch|scratch)\s+(?:it\s+)?(?:on|in|for)\s+(google|youtube|facebook|browser|web|chrome)\b', r'search on \1'),
+            (r'\b(?:share|shirt|church|surge|charge|such|short|sort|source|fetch|scratch)\s+(google|youtube|facebook|browser|web|chrome)\b', r'search \1'),
+            (r'\b(google|youtube|facebook|browser|web|chrome)\s+(?:share|shirt|church|surge|charge|such|short|sort|source|fetch|scratch)\b', r'\1 search'),
             (r'\b(?:share\s+it\s+on\s+google|share\s+on\s+google)\s+(?:for\s+)?(.+)', r'search google for \1'),
-            (r'\b(?:face\s*book|face\s*hook)\b', 'facebook'),
             (r'\b(?:spot\s*a\s*fine|spot\s*if\s*i)\b', 'spotify'),
             (r'\b(?:screen\s*shot|snap\s*shot|screen\s*shut)\b', 'screenshot'),
             (r'\b(?:better\s*e|batter\s*e|betary|batry)\b', 'battery'),
@@ -1872,8 +1945,60 @@ class SystemControl:
             return False
 
     @staticmethod
+    def open_url(url: str) -> bool:
+        """Open a URL in the default browser and bring it to the front on macOS."""
+        if not url.startswith(("http://", "https://")):
+            url = "https://" + url
+        try:
+            r = subprocess.run(["open", url], capture_output=True, timeout=5)
+            if r.returncode == 0:
+                logger.info(f"🌐 Opened URL: {url}")
+                return True
+        except Exception:
+            pass
+        try:
+            webbrowser.open(url)
+            logger.info(f"🌐 Opened URL via webbrowser: {url}")
+            return True
+        except Exception as e:
+            logger.error(f"Open URL error: {e}")
+            return False
+
+    @classmethod
+    def search_browser(cls, query: str) -> bool:
+        """Search Google in the default browser."""
+        url = f"https://www.google.com/search?q={urllib.parse.quote_plus(query.strip())}"
+        logger.info(f"🔍 Browser Search: {query} -> {url}")
+        return cls.open_url(url)
+
+    @classmethod
+    def search_youtube(cls, query: str) -> bool:
+        """Search YouTube directly in the default browser."""
+        url = f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(query.strip())}"
+        logger.info(f"🎬 YouTube Search: {query} -> {url}")
+        return cls.open_url(url)
+
+    @classmethod
+    def search_facebook(cls, query: str) -> bool:
+        """Search Facebook directly in the default browser."""
+        url = f"https://www.facebook.com/search/top/?q={urllib.parse.quote_plus(query.strip())}"
+        logger.info(f"📘 Facebook Search: {query} -> {url}")
+        return cls.open_url(url)
+
+    @staticmethod
     def open_app(name: str) -> bool:
         clean_target = name.strip()
+        aliases = {
+            "web browser": "Google Chrome",
+            "browser": "Google Chrome",
+            "chrome": "Google Chrome",
+            "google chrome": "Google Chrome",
+            "vs code": "Visual Studio Code",
+            "vscode": "Visual Studio Code",
+            "code": "Visual Studio Code",
+            "visual studio code": "Visual Studio Code",
+        }
+        clean_target = aliases.get(clean_target.lower(), clean_target)
         try:
             # 1. Try direct launch by name
             res = subprocess.run(["open", "-a", clean_target], capture_output=True, timeout=5)
@@ -2741,6 +2866,10 @@ class CommandProcessor:
             self._handle_web_browse(intent)
         elif a == "web_search":
             self._handle_web_search(intent)
+        elif a == "youtube_search":
+            self._handle_youtube_search(intent)
+        elif a == "facebook_search":
+            self._handle_facebook_search(intent)
         elif a == "reminder":
             self._handle_reminder(intent)
         elif a == "schedule":
@@ -2936,17 +3065,17 @@ class CommandProcessor:
         }
 
         for key, (label, url) in url_map.items():
-            if key in target or target in key:
+            if target == key or target == f"{key}.com" or (len(key) > 2 and re.search(rf'\b{re.escape(key)}\b', target)):
                 self.voice.speak(f"Opening {label}, Boss.")
                 self.gui.log_message(f"🌐 Opening {label} ({url})", "JARVIS")
-                webbrowser.open(url)
+                self.sys.open_url(url)
                 return
 
         # Direct web URL or domain
         if any(target.endswith(ext) for ext in (".com", ".org", ".net", ".io", ".dev", ".ai", ".app")) or target.startswith(("http://", "https://")):
             url = target if target.startswith(("http://", "https://")) else f"https://{target}"
             self.voice.speak(f"Opening {target}, Boss.")
-            webbrowser.open(url)
+            self.sys.open_url(url)
             return
 
         # 2. Known desktop applications & aliases
@@ -3305,17 +3434,40 @@ class CommandProcessor:
         self.gui.set_status("IDLE", "#00FFFF")
 
     def _handle_web_search(self, intent: Intent):
-        if not self.web:
-            self.voice.speak("Web agent isn't available, Boss.")
-            return
-
-        query = intent.query.strip()
+        query = (intent.query or "").strip()
         if not query:
-            self.voice.speak("What should I search for, Boss?")
+            self.voice.speak("What should I search for in the browser, Boss?")
+            return
+        if query.lower().startswith("site:youtube.com "):
+            intent.query = query[len("site:youtube.com "):].strip()
+            self._handle_youtube_search(intent)
             return
 
-        self.web.search_web(query)
-        self.voice.speak(f"Searching for {query}, Boss.")
+        self.gui.log_message(f"🔍 Browser Search: {query}", "JARVIS")
+        self.sys.search_browser(query)
+        self.voice.speak(f"Searching browser for {query}, Boss.")
+        self.gui.set_status("IDLE", "#00FFFF")
+
+    def _handle_youtube_search(self, intent: Intent):
+        query = (intent.query or "").strip()
+        if not query:
+            self.voice.speak("What should I search for on YouTube, Boss?")
+            return
+
+        self.gui.log_message(f"🎬 YouTube Search: {query}", "JARVIS")
+        self.sys.search_youtube(query)
+        self.voice.speak(f"Searching YouTube for {query}, Boss.")
+        self.gui.set_status("IDLE", "#00FFFF")
+
+    def _handle_facebook_search(self, intent: Intent):
+        query = (intent.query or "").strip()
+        if not query:
+            self.voice.speak("What should I search for on Facebook, Boss?")
+            return
+
+        self.gui.log_message(f"📘 Facebook Search: {query}", "JARVIS")
+        self.sys.search_facebook(query)
+        self.voice.speak(f"Searching Facebook for {query}, Boss.")
         self.gui.set_status("IDLE", "#00FFFF")
 
     # ── Reminders & Scheduling ────────────────────────────────

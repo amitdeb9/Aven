@@ -65,12 +65,16 @@ All commands can be spoken directly (e.g. *"open VS Code"*) or preceded by your 
 
 ---
 
-## 🌐 5. Web Search & Browsing
+## 🌐 5. Web, YouTube & Facebook Search
 
 | Voice Command | Action |
 | :--- | :--- |
-| `search google for <query>` | Performs a Google search in browser |
-| `search youtube for <query>` | Searches YouTube for videos |
+| `browser search <query>` / `search browser for <query>` / `open browser and search <query>` | Searches Google directly in your browser |
+| `google search <query>` / `search google for <query>` / `search <query>` | Searches Google directly in your browser |
+| `youtube search <query>` / `search youtube for <query>` / `open youtube and search <query>` | Opens YouTube search results (`youtube.com/results?search_query=...`) |
+| `play <video> on youtube` / `search <query> on youtube` | Searches YouTube directly for the video |
+| `facebook search <query>` / `search facebook for <query>` / `open facebook and search <query>` | Opens Facebook search results (`facebook.com/search/top/?q=...`) |
+| `search <name> on facebook` / `find <name> on facebook` | Searches Facebook directly |
 | `what's on my screen` / `read screen` | Analyzes active screen with Vision LLM |
 
 ---

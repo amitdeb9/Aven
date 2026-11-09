@@ -51,7 +51,9 @@ class WebAgent:
     # Search engines
     SEARCH_URLS = {
         "google": "https://www.google.com/search?q=",
+        "browser": "https://www.google.com/search?q=",
         "youtube": "https://www.youtube.com/results?search_query=",
+        "facebook": "https://www.facebook.com/search/top/?q=",
         "github": "https://github.com/search?q=",
         "stackoverflow": "https://stackoverflow.com/search?q=",
         "wikipedia": "https://en.wikipedia.org/wiki/Special:Search?search=",
@@ -93,8 +95,15 @@ class WebAgent:
             url = "https://" + url
 
         try:
+            r = subprocess.run(["open", url], capture_output=True, timeout=5)
+            if r.returncode == 0:
+                logger.info(f"🌐 Navigate: {url}")
+                return True
+        except Exception:
+            pass
+        try:
             webbrowser.open(url)
-            logger.info(f"🌐 Navigate: {url}")
+            logger.info(f"🌐 Navigate (webbrowser): {url}")
             return True
         except Exception as e:
             logger.error(f"Navigate error: {e}")
@@ -121,19 +130,17 @@ class WebAgent:
         """Search the web using a search engine."""
         engine = engine.lower().strip()
         base_url = self.SEARCH_URLS.get(engine, self.SEARCH_URLS["google"])
-        url = base_url + urllib.parse.quote(query)
-
-        try:
-            webbrowser.open(url)
-            logger.info(f"🔍 Search [{engine}]: {query}")
-            return True
-        except Exception as e:
-            logger.error(f"Search error: {e}")
-            return False
+        url = base_url + urllib.parse.quote_plus(query.strip())
+        logger.info(f"🔍 Search [{engine}]: {query} -> {url}")
+        return self.navigate(url)
 
     def search_youtube(self, query: str) -> bool:
         """Search YouTube specifically."""
         return self.search_web(query, engine="youtube")
+
+    def search_facebook(self, query: str) -> bool:
+        """Search Facebook specifically."""
+        return self.search_web(query, engine="facebook")
 
     # ── Browser Control (via AppleScript on macOS) ────────────
 
