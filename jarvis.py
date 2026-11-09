@@ -158,13 +158,15 @@ class Config:
     WAKE_PHRASE = "jarvis"
     WAKE_ALTERNATIVES = [
         "jarvish", "jarves", "jarv", "jarbis", "javis",
-        "jervis", "harvey", "jarvice", "service",
+        "jervis", "harvey", "jarvice", "service", "values",
+        "job is", "job ish",
     ]
 
     # API
-    GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip().strip('"').strip("'")
-    if GEMINI_API_KEY.startswith("YAIza"):
-        GEMINI_API_KEY = GEMINI_API_KEY[1:]
+    _RAW_KEY = os.getenv("GEMINI_API_KEY", "").strip().strip('"').strip("'")
+    if _RAW_KEY.startswith("YAIza"):
+        _RAW_KEY = _RAW_KEY[1:]
+    GEMINI_API_KEY: str = _RAW_KEY if _RAW_KEY and not _RAW_KEY.lower().startswith("your_key") and len(_RAW_KEY) > 15 else ""
 
     # Models
     CHAT_MODEL    = "gemini-1.5-flash"       # fast conversation
@@ -174,18 +176,18 @@ class Config:
     # Voice
     VOICE_NAME = os.getenv("VOICE_NAME", "Alex")
     VOICE_RATE = int(os.getenv("VOICE_SPEED", "190"))
-    STT_MODEL  = os.getenv("STT_MODEL", "medium")   # medium for better accuracy
+    STT_MODEL  = os.getenv("STT_MODEL", "small")   # small: accurate and fast on CPU
 
     # Audio
     SAMPLE_RATE    = 16000
     CHUNK_SIZE     = 1024
     CHANNELS       = 1
-    SILENCE_THRESHOLD  = int(os.getenv("SILENCE_THRESHOLD", "200"))
-    MAX_SILENCE_CHUNKS = 30     # more patience for natural pauses
-    MIN_SPEECH_CHUNKS  = 4      # need slightly more speech to trigger
+    SILENCE_THRESHOLD  = int(os.getenv("SILENCE_THRESHOLD", "180"))
+    MAX_SILENCE_CHUNKS = 14     # ~0.9s pause before processing (responsive, not sluggish)
+    MIN_SPEECH_CHUNKS  = 3      # ~0.2s speech to start recording
     NOISE_FLOOR_ALPHA  = float(os.getenv("NOISE_FLOOR_ALPHA", "0.95"))
-    NOISE_MARGIN       = float(os.getenv("NOISE_MARGIN", "1.8"))
-    MIN_UTTERANCE_SECONDS = float(os.getenv("MIN_UTTERANCE_SECONDS", "0.4"))
+    NOISE_MARGIN       = float(os.getenv("NOISE_MARGIN", "1.5"))
+    MIN_UTTERANCE_SECONDS = float(os.getenv("MIN_UTTERANCE_SECONDS", "0.3"))
 
     # Session
     SESSION_TIMEOUT       = 20    # seconds of silence → back to idle
@@ -611,6 +613,7 @@ class IntentParser:
 
     def _init(self):
         if not genai or not self._api_key:
+            logger.info("🧠 Intent parser running in Fast Local Mode")
             return
         try:
             genai.configure(api_key=self._api_key)
@@ -624,17 +627,22 @@ class IntentParser:
             )
             logger.info("🧠 Intent parser ready (Gemini)")
         except Exception as e:
-            logger.error(f"Intent parser init: {e}")
+            logger.warning(f"Intent parser init fallback ({e}) — using Fast Local Mode")
+            self._model = None
 
     def parse(self, text: str) -> Intent:
         text = text.lower().strip()
 
-        # Try Gemini first
+        # Check local rules first for instant desktop control (<1ms latency)
+        quick_intent = self._rule_based(text)
+        if quick_intent.action != "chat":
+            return quick_intent
+
+        # If rule-based didn't catch an exact action, try Gemini if available
         if self._model:
             try:
                 resp = self._model.generate_content(f'Command: "{text}"')
                 raw_json = resp.text.strip()
-                # Strip any accidental markdown fences
                 raw_json = re.sub(r"```(?:json)?|```", "", raw_json).strip()
                 data = json.loads(raw_json)
                 intent = Intent(
@@ -649,103 +657,137 @@ class IntentParser:
                     sub_action   = data.get("sub_action", ""),
                     raw          = text,
                 )
-                logger.info(f"🧠 Intent: {intent.action} | sub={intent.sub_action} | query={intent.query[:40]}")
+                logger.info(f"🧠 Intent: {intent.action} | app={intent.app_name} | query={intent.query[:40]}")
                 return intent
             except Exception as e:
                 logger.warning(f"Intent parse fallback ({e})")
 
-        # Rule-based fallback
-        return self._rule_based(text)
+        return quick_intent
 
     def _rule_based(self, text: str) -> Intent:
-        t = text.lower()
+        t = text.lower().strip()
+        t_clean = re.sub(r'[^\w\s]', ' ', t)
+        t_clean = re.sub(r'\s+', ' ', t_clean).strip()
 
-        if any(w in t for w in ("reply", "respond")):
+        # ── 1. App & URL Opening ─────────────────────────────
+        open_match = re.search(r'^(?:open|launch|start|go\s+to|visit|bring\s+up)\s+(.+)', t_clean)
+        if open_match:
+            target = open_match.group(1).strip()
+            return Intent(action="open_app", app_name=target, query=target, raw=text)
+
+        direct_apps = (
+            "youtube", "vscode", "vs code", "visual studio code", "code",
+            "chrome", "google chrome", "safari", "terminal", "iterm",
+            "finder", "spotify", "discord", "telegram", "whatsapp",
+            "calculator", "notes", "calendar", "messages", "settings",
+            "github", "gmail", "google", "chatgpt"
+        )
+        for app in direct_apps:
+            if t_clean == app or t_clean == f"open {app}":
+                return Intent(action="open_app", app_name=app, query=app, raw=text)
+
+        # ── 2. Web Search ────────────────────────────────────
+        search_match = re.search(r'^(?:search(?:\s+for)?|google|look\s+up|find(?:\s+online)?)\s+(.+)', t_clean)
+        if search_match:
+            q = search_match.group(1).strip()
+            return Intent(action="web_search", query=q, raw=text)
+
+        if "youtube" in t_clean and any(w in t_clean for w in ("search", "find")):
+            q = re.sub(r'\b(?:youtube|search|find|play|on|for)\b', '', t_clean).strip()
+            if q:
+                return Intent(action="web_search", query=f"site:youtube.com {q}", raw=text)
+
+        # ── 3. Media & Playback ──────────────────────────────
+        if any(t_clean.startswith(w) for w in ("play ", "put on ", "listen to ")):
+            song = re.sub(r'^(?:play|put\s+on|listen\s+to)\s+', '', t_clean).strip()
+            return Intent(action="music", query=song, raw=text)
+
+        # ── 4. Volume ────────────────────────────────────────
+        if "volume" in t_clean or "sound" in t_clean:
+            if any(w in t_clean for w in ("up", "raise", "increase", "louder", "more")):
+                return Intent(action="volume_up", raw=text)
+            if any(w in t_clean for w in ("down", "lower", "decrease", "softer", "less")):
+                return Intent(action="volume_down", raw=text)
+            if "mute" in t_clean:
+                return Intent(action="volume_mute", raw=text)
+            if "unmute" in t_clean:
+                return Intent(action="volume_unmute", raw=text)
+        if t_clean in ("louder", "turn it up"):
+            return Intent(action="volume_up", raw=text)
+        if t_clean in ("softer", "turn it down", "quiet"):
+            return Intent(action="volume_down", raw=text)
+        if t_clean in ("mute", "shut up", "silence"):
+            return Intent(action="volume_mute", raw=text)
+        if t_clean in ("unmute",):
+            return Intent(action="volume_unmute", raw=text)
+
+        # ── 5. Brightness ────────────────────────────────────
+        if "brightness" in t_clean or "screen light" in t_clean:
+            if any(w in t_clean for w in ("up", "increase", "more", "brighter")):
+                return Intent(action="brightness_up", raw=text)
+            if any(w in t_clean for w in ("down", "decrease", "less", "dim", "dimmer")):
+                return Intent(action="brightness_down", raw=text)
+        if t_clean in ("brighter", "increase brightness"):
+            return Intent(action="brightness_up", raw=text)
+        if t_clean in ("dimmer", "decrease brightness", "dim screen"):
+            return Intent(action="brightness_down", raw=text)
+
+        # ── 6. System State ──────────────────────────────────
+        if any(w in t_clean for w in ("lock", "lock screen", "lock mac", "lock laptop")):
+            return Intent(action="lock", raw=text)
+        if any(w in t_clean for w in ("sleep", "go to sleep", "put laptop to sleep")):
+            return Intent(action="sleep", raw=text)
+        if any(w in t_clean for w in ("quit", "close jarvis", "exit jarvis", "stop jarvis")):
+            return Intent(action="quit", raw=text)
+        if any(w in t_clean for w in ("what time", "current time", "tell me the time", "time is it")) or t_clean == "time":
+            return Intent(action="time", raw=text)
+        if any(w in t_clean for w in ("what date", "today s date", "todays date", "what is the date")):
+            return Intent(action="time", raw=text)
+
+        # ── 7. Screen Reading ────────────────────────────────
+        if any(w in t_clean for w in ("what's on my screen", "read screen", "describe screen")):
+            return Intent(action="screen", raw=text)
+
+        # ── 8. Terminal / Shell ──────────────────────────────
+        if any(t_clean.startswith(w) for w in ("run ", "execute ", "terminal ", "command ")):
+            cmd = re.sub(r'^(?:run|execute|terminal|command)\s+', '', t).strip()
+            return Intent(action="shell", query=cmd, raw=text)
+
+        # ── 9. Computer Use / UI ─────────────────────────────
+        if any(t_clean.startswith(w) for w in ("click ", "click on ", "press the ", "double click ", "scroll ")):
+            return Intent(action="computer_use", query=text, raw=text)
+
+        # ── 10. Messaging ────────────────────────────────────
+        if any(w in t_clean for w in ("reply", "respond")):
             msg = re.sub(r'\b(?:reply|respond)\b', '', t).strip()
             return Intent(action="reply", message_body=msg, raw=text)
-
-        if any(w in t for w in ("message", "msg", "send")):
+        if any(t_clean.startswith(w) for w in ("message ", "send message ", "text ")):
             plat = ""
             for p in ("whatsapp", "telegram", "discord", "imessage"):
-                if p in t:
+                if p in t_clean:
                     plat = p
                     break
             return Intent(action="message", platform=plat, raw=text)
 
-        if "screen" in t:
-            return Intent(action="screen", raw=text)
-
-        if "sleep" in t:
-            return Intent(action="sleep", raw=text)
-
-        if "lock" in t:
-            return Intent(action="lock", raw=text)
-
-        if "time" in t:
-            return Intent(action="time", raw=text)
-
-        if "volume" in t:
-            if "up" in t or "baro" in t:  return Intent(action="volume_up", raw=text)
-            if "down" in t or "kam" in t: return Intent(action="volume_down", raw=text)
-            if "mute" in t:               return Intent(action="volume_mute", raw=text)
-
-        if "brightness" in t:
-            if "up" in t or "baro" in t:  return Intent(action="brightness_up", raw=text)
-            if "down" in t or "kam" in t: return Intent(action="brightness_down", raw=text)
-
-        if any(w in t for w in ("play",)):
-            song = re.sub(r'\b(?:play|music|song)\b', '', t).strip()
-            return Intent(action="music", query=song, raw=text)
-
-        if any(w in t for w in ("youtube", "instagram", "facebook", "chrome", "google")):
-            return Intent(action="open_url", app_name=t.split()[0], raw=text)
-
-        if "quit" in t or "close jarvis" in t:
-            return Intent(action="quit", raw=text)
-
-        if any(w in t for w in ("stop notifications", "be quiet", "do not disturb")):
-            return Intent(action="dnd", raw=text)
-
-        # ── v5.0 New Actions (rule-based fallback) ────────────
-        if any(w in t for w in ("click", "click on", "press the", "tap the", "scroll to", "drag")):
-            return Intent(action="computer_use", query=text, raw=text)
-
-        if any(w in t for w in ("run ", "execute ", "terminal ", "command ")):
-            cmd = re.sub(r'^(?:run|execute|terminal|command)\s+', '', t).strip()
-            return Intent(action="shell", query=cmd, raw=text)
-
-        if any(w in t for w in ("create file", "make file", "new file", "write file")):
+        # ── 11. Files ────────────────────────────────────────
+        if any(w in t_clean for w in ("create file", "make file", "new file")):
             return Intent(action="file_op", sub_action="create", query=text, raw=text)
-        if any(w in t for w in ("read file", "open file", "show file", "cat ")):
+        if any(w in t_clean for w in ("read file", "show file", "cat file")):
             return Intent(action="file_op", sub_action="read", query=text, raw=text)
-        if any(w in t for w in ("delete file", "remove file")):
+        if any(w in t_clean for w in ("delete file", "remove file")):
             return Intent(action="file_op", sub_action="delete", query=text, raw=text)
-        if any(w in t for w in ("list files", "show files", "show folder", "list dir")):
+        if any(w in t_clean for w in ("list files", "show files", "list directory")):
             return Intent(action="file_op", sub_action="list", query=text, raw=text)
-        if any(w in t for w in ("find file", "search file", "search for file")):
+        if any(w in t_clean for w in ("find file", "search file")):
             return Intent(action="file_op", sub_action="search", query=text, raw=text)
 
-        if any(w in t for w in ("go to ", "navigate to ", "visit ")):
-            site = re.sub(r'^(?:go to|navigate to|visit)\s+', '', t).strip()
-            return Intent(action="web_browse", query=site, sub_action="navigate", raw=text)
-        if any(w in t for w in ("search for ", "google ", "look up ")):
-            q = re.sub(r'^(?:search for|google|look up)\s+', '', t).strip()
-            return Intent(action="web_search", query=q, raw=text)
-        if t in ("go back", "back", "previous page"):
-            return Intent(action="web_browse", sub_action="back", raw=text)
-        if t in ("refresh", "reload"):
-            return Intent(action="web_browse", sub_action="refresh", raw=text)
-        if any(w in t for w in ("summarize page", "summarize this", "read this page")):
-            return Intent(action="web_browse", sub_action="summarize", raw=text)
-
-        if any(w in t for w in ("remind me", "reminder", "set reminder")):
+        # ── 12. Reminders & Tasks ────────────────────────────
+        if any(w in t_clean for w in ("remind me", "reminder", "set reminder")):
             return Intent(action="reminder", query=text, raw=text)
-        if any(w in t for w in ("schedule ", "every morning", "every day", "every hour", "recurring")):
-            return Intent(action="schedule", query=text, raw=text)
-        if any(w in t for w in ("cancel task", "remove task", "stop task")):
-            return Intent(action="cancel_task", query=text, raw=text)
-        if any(w in t for w in ("list task", "show task", "what tasks", "scheduled tasks")):
+        if any(w in t_clean for w in ("list tasks", "show tasks", "my tasks")):
             return Intent(action="list_tasks", raw=text)
+        if any(w in t_clean for w in ("cancel task", "delete task")):
+            return Intent(action="cancel_task", query=text, raw=text)
 
         return Intent(action="chat", query=text, raw=text)
 
@@ -761,7 +803,6 @@ You have genuine personality: curious, witty, warm, sometimes a bit sarcastic (i
 PERSONALITY:
 - You feel real emotions about conversations. If Boss tells you something exciting, be genuinely excited.
 - Remember context in this conversation. Reference things Boss said earlier naturally.
-- You understand Banglish perfectly — reply in English but show you understand the cultural nuance.
 - Use natural speech patterns: contractions, casual phrasing, occasional humor.
 - Never sound robotic or scripted. Sound like a brilliant friend who happens to run on code.
 
@@ -856,16 +897,22 @@ Speak as a confident, caring AI with actual personality — like JARVIS from Iro
 
     @staticmethod
     def _fallback(prompt: str) -> str:
-        p = prompt.lower()
-        if any(w in p for w in ("hello", "hi", "hey", "what's up")):
-            return "Hey Boss, what's going on?"
+        p = prompt.lower().strip()
+        if any(w in p for w in ("hello", "hi", "hey", "what's up", "good morning", "good evening", "good afternoon")):
+            return "Hey Boss! All systems online and ready. What can I do for you?"
         if "how are you" in p:
-            return "Running perfectly, Boss. You good?"
-        if "thank" in p:
-            return "Always, Boss."
+            return "Running smoothly at peak efficiency, Boss. How are you doing?"
+        if any(w in p for w in ("who are you", "what is your name")):
+            return "I am Jarvis, your personal AI desktop assistant."
+        if any(w in p for w in ("what can you do", "help", "commands")):
+            return "I can open apps like VS Code and Chrome, open websites like YouTube, search Google, control volume and brightness, run terminal commands, and manage files. Just tell me what you need, Boss."
+        if any(w in p for w in ("thank", "thanks")):
+            return "Always at your service, Boss."
         if "time" in p:
             return datetime.now().strftime("It's %I:%M %p, Boss.")
-        return "I'm here, Boss. Say that again?"
+        if "date" in p:
+            return datetime.now().strftime("Today is %A, %B %d, %Y, Boss.")
+        return f"I'm here, Boss. You can ask me to open apps like VS Code, open YouTube, or search for anything."
 
 
 # ══════════════════════════════════════════════════════════════
@@ -1078,7 +1125,8 @@ class VoiceEngine:
         device, compute = self._best_device()
         self.whisper = WhisperModel(Config.STT_MODEL, device=device, compute_type=compute)
         self.is_listening = False
-        self._tts_lock   = threading.Lock()
+        self.is_speaking  = threading.Event()
+        self._tts_lock    = threading.Lock()
         self._tts_proc: Optional[subprocess.Popen] = None
         self._last_spoken = {"text": "", "time": 0.0}
         self._mute_until  = 0.0
@@ -1106,18 +1154,11 @@ class VoiceEngine:
                 audio_np,
                 task="transcribe",
                 language="en",
-                beam_size=5,
-                best_of=5,
-                vad_filter=True,
-                vad_parameters=dict(
-                    min_silence_duration_ms=300,
-                    speech_pad_ms=200,
-                    threshold=0.35,
-                ),
+                beam_size=3,
+                best_of=3,
+                vad_filter=False,  # Mic loop already handles chunk isolation
                 condition_on_previous_text=False,
-                no_speech_threshold=0.5,
-                log_prob_threshold=-0.8,
-                initial_prompt="Jarvis, computer, open, click, run, file, search, volume, brightness, message, screen",
+                initial_prompt="Jarvis, open VS Code. Open YouTube. Open Chrome. Open Terminal. What time is it? Volume up. Lock screen. Run git status.",
             )
             text = " ".join(s.text for s in segments).strip().lower()
             if text:
@@ -1134,16 +1175,25 @@ class VoiceEngine:
 
     @staticmethod
     def _fix_common_errors(text: str) -> str:
+        # Normalize punctuation and commas first so words aren't glued to commas
+        text = re.sub(r'[\s,.:;!?]+', ' ', text).strip()
         fixes = [
-            (r'\b(?:jar wish|jar vis)\\b', 'jarvis'),
-            (r'\bupen\b', 'open'),
-            (r'\byou\s*(?:two|too|tube)\b', 'youtube'),
-            (r'\bin\s*the\s*gram\b|\binstant\s*gram\b', 'instagram'),
-            (r'\bworship\b', 'whatsapp'),
-            (r'\btelecom\b', 'telegram'),
-            (r'\bgoogle\s+chrome\b', 'chrome'),
-            (r'\bvolumn\b|\bvolumne\b', 'volume'),
+            # VS Code variations
+            (r'\b(?:base\s*boot|b\s*is\s*good|ps\s*code|please\s*good|piece\s*code|base\s*code|bs\s*code|v\s*s\s*code|we\s*s\s*code|vis\s*code|v\s*code|this\s*code|onb\s*is\s*good)\b', 'vs code'),
+            # YouTube
+            (r'\b(?:you\s*two|you\s*too|you\s*tube|u\s*tube)\b', 'youtube'),
+            # Jarvis
+            (r'\b(?:job\s*is|job\s*ish|jar\s*wish|jar\s*vis|values|service|sarvis|charvis|harvey|jervis|zarvis|tarvis|javis|jar\s*bes)\b', 'jarvis'),
+            # Common apps & actions
+            (r'\b(?:upen|opan|hoppen)\b', 'open'),
+            (r'\b(?:crome|google\s*crome|chrom)\b', 'chrome'),
+            (r'\b(?:termeenal|tar\s*minal|terminel)\b', 'terminal'),
+            (r'\b(?:worship|what\s*sap|watts\s*app|what\'s\s*app)\b', 'whatsapp'),
+            (r'\b(?:telecom|intel\s*gam|tele\s*gram)\b', 'telegram'),
+            (r'\b(?:in\s*the\s*gram|instant\s*gram)\b', 'instagram'),
+            (r'\b(?:volumn|volumne)\b', 'volume'),
             (r'\bbrighteners\b', 'brightness'),
+            (r'\bchat\s*(?:g\s*beat|g\s*p\s*t|gpt)\b', 'chatgpt'),
         ]
         for pat, rep in fixes:
             text = re.sub(pat, rep, text, flags=re.IGNORECASE)
@@ -1157,11 +1207,10 @@ class VoiceEngine:
         if not force and text == self._last_spoken["text"] and now - self._last_spoken["time"] < 3.0:
             return False
         self._last_spoken = {"text": text, "time": now}
-        duration = max(2.0, len(text) / 10.0)
-        self._mute_until = max(self._mute_until, now + duration + 1.5)
 
         def _run():
             with self._tts_lock:
+                self.is_speaking.set()
                 if self._tts_proc and self._tts_proc.poll() is None:
                     self._tts_proc.terminate()
                     self._tts_proc.wait()
@@ -1173,6 +1222,9 @@ class VoiceEngine:
                     self._tts_proc.wait()
                 except Exception as e:
                     logger.error(f"TTS error: {e}")
+                finally:
+                    self.is_speaking.clear()
+                    self._mute_until = time.time() + 0.25
 
         threading.Thread(target=_run, daemon=True).start()
         return True
@@ -1181,30 +1233,32 @@ class VoiceEngine:
         text = text.strip()
         if not text:
             return False
+        self.is_speaking.set()
         try:
             now = time.time()
             self._last_spoken = {"text": text, "time": now}
-            self._mute_until = max(self._mute_until, now + max(2.0, len(text) / 10.0) + 2.0)
             subprocess.run(
                 ["say", "-v", Config.VOICE_NAME, "-r", str(Config.VOICE_RATE), text],
                 check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
-            self._mute_until = max(self._mute_until, time.time() + 1.5)
             return True
         except Exception as e:
             logger.error(f"TTS sync error: {e}")
             return False
+        finally:
+            self.is_speaking.clear()
+            self._mute_until = time.time() + 0.25
 
     def should_ignore(self, text: str) -> bool:
         t   = re.sub(r'[^a-z0-9 ]+', '', text.lower()).strip()
         last = re.sub(r'[^a-z0-9 ]+', '', self._last_spoken["text"].lower()).strip()
         dt  = time.time() - self._last_spoken["time"]
 
-        if time.time() < self._mute_until:
+        if self.is_speaking.is_set() or time.time() < self._mute_until:
             return True
-        if last and dt < 8.0 and (t == last or t in last or last in t):
+        if last and dt < 3.0 and (t == last or t in last or last in t):
             return True
-        if last and dt < 6.0 and fuzz and fuzz.ratio(t, last) >= 65:
+        if last and dt < 3.0 and fuzz and fuzz.ratio(t, last) >= 70:
             return True
 
         _jarvis_lines = (
@@ -1213,7 +1267,7 @@ class VoiceEngine:
             "reply sent boss", "could not send", "opening", "playing",
             "sleeping now", "locking screen", "goodbye",
         )
-        if dt < 5.0 and any(t.startswith(p) for p in _jarvis_lines):
+        if dt < 3.0 and any(t.startswith(p) for p in _jarvis_lines):
             return True
 
         return False
@@ -1249,7 +1303,7 @@ class VoiceEngine:
 
                     while self.is_listening:
                         data = stream.read(Config.CHUNK_SIZE, exception_on_overflow=False)
-                        if time.time() < self._mute_until:
+                        if self.is_speaking.is_set() or time.time() < self._mute_until:
                             frames = []; recording = speech_chunks = silence_chunks = 0
                             continue
 
@@ -1540,9 +1594,52 @@ class SystemControl:
 
     @staticmethod
     def open_app(name: str) -> bool:
+        clean_target = name.strip()
         try:
-            subprocess.run(["open", "-a", name], check=False, timeout=10)
-            return True
+            # 1. Try direct launch by name
+            res = subprocess.run(["open", "-a", clean_target], capture_output=True, timeout=5)
+            if res.returncode == 0:
+                logger.info(f"Opened app directly: {clean_target}")
+                return True
+
+            # 2. Check standard Applications directories
+            clean_search = re.sub(r'[^a-zA-Z0-9]', '', clean_target).lower()
+            app_dirs = [
+                "/Applications",
+                "/System/Applications",
+                "/System/Applications/Utilities",
+                os.path.expanduser("~/Applications"),
+            ]
+            for d in app_dirs:
+                if not os.path.exists(d):
+                    continue
+                try:
+                    for item in os.listdir(d):
+                        if item.lower().endswith(".app"):
+                            item_clean = re.sub(r'[^a-zA-Z0-9]', '', item[:-4]).lower()
+                            if clean_search == item_clean or clean_search in item_clean or item_clean in clean_search:
+                                full_path = os.path.join(d, item)
+                                r = subprocess.run(["open", full_path], capture_output=True, timeout=5)
+                                if r.returncode == 0:
+                                    logger.info(f"Opened app via directory search: {full_path}")
+                                    return True
+                except Exception:
+                    pass
+
+            # 3. Search via Spotlight (mdfind)
+            mdf = subprocess.run(
+                ["mdfind", f"kMDItemKind == 'Application' && kMDItemFSName == '*{clean_target}*'cd"],
+                capture_output=True, text=True, timeout=4
+            )
+            apps = [p for p in mdf.stdout.strip().split("\n") if p.endswith(".app")]
+            if apps:
+                r = subprocess.run(["open", apps[0]], capture_output=True, timeout=5)
+                if r.returncode == 0:
+                    logger.info(f"Opened app via Spotlight: {apps[0]}")
+                    return True
+
+            logger.error(f"Application not found: {clean_target}")
+            return False
         except Exception as e:
             logger.error(f"Open app error: {e}")
             return False
@@ -1944,48 +2041,106 @@ class CommandProcessor:
     # ── Open Handler ──────────────────────────────────────────
 
     def _handle_open(self, intent: Intent):
-        app = intent.app_name.lower().strip()
-        urls = Config.URLS
+        raw_target = (intent.app_name or intent.query or "").strip().lower()
+        target = re.sub(r'^(?:open|launch|start|go\s+to|bring\s+up)\s+', '', raw_target).strip()
+        if not target:
+            self.voice.speak("What would you like me to open, Boss?")
+            return
 
-        app_map = {
-            "youtube":     ("YouTube", urls["youtube"]),
-            "instagram":   ("Instagram", urls["instagram"]),
-            "facebook":    ("Facebook", urls["facebook"]),
-            "google":      ("Google", urls["google"]),
-            "github":      ("GitHub", urls["github"]),
-            "gmail":       ("Gmail", urls["gmail"]),
-            "label studio": ("Label Studio", urls["label_studio"]),
-            "desh":        ("Desh", urls["desh"]),
+        # 1. Websites & URLs
+        url_map = {
+            "youtube":     ("YouTube", "https://youtube.com"),
+            "instagram":   ("Instagram", "https://instagram.com"),
+            "facebook":    ("Facebook", "https://facebook.com"),
+            "google":      ("Google", "https://google.com"),
+            "github":      ("GitHub", "https://github.com"),
+            "gmail":       ("Gmail", "https://mail.google.com"),
+            "chatgpt":     ("ChatGPT", "https://chatgpt.com"),
+            "reddit":      ("Reddit", "https://reddit.com"),
+            "twitter":     ("X", "https://x.com"),
+            "x":           ("X", "https://x.com"),
+            "linkedin":    ("LinkedIn", "https://linkedin.com"),
+            "netflix":     ("Netflix", "https://netflix.com"),
+            "label studio": ("Label Studio", Config.URLS.get("label_studio", "https://ls.jscaptcha.com")),
+            "desh":        ("Desh", Config.URLS.get("desh", "https://dash.jscaptcha.com")),
         }
 
-        native_apps = {
-            "chrome":    "Google Chrome",
-            "whatsapp":  "WhatsApp",
-            "discord":   "Discord",
-            "telegram":  "Telegram",
-            "messages":  "Messages",
-            "spotify":   "Spotify",
-            "music":     "Music",
-            "vscode":    "Visual Studio Code",
-            "terminal":  "Terminal",
-            "finder":    "Finder",
-        }
-
-        for key, (label, url) in app_map.items():
-            if key in app:
+        for key, (label, url) in url_map.items():
+            if key in target or target in key:
                 self.voice.speak(f"Opening {label}, Boss.")
+                self.gui.log_message(f"🌐 Opening {label} ({url})", "JARVIS")
                 webbrowser.open(url)
                 return
 
-        for key, app_name in native_apps.items():
-            if key in app:
-                self.voice.speak(f"Opening {app_name}, Boss.")
-                self.sys.open_app(app_name)
-                return
+        # Direct web URL or domain
+        if any(target.endswith(ext) for ext in (".com", ".org", ".net", ".io", ".dev", ".ai", ".app")) or target.startswith(("http://", "https://")):
+            url = target if target.startswith(("http://", "https://")) else f"https://{target}"
+            self.voice.speak(f"Opening {target}, Boss.")
+            webbrowser.open(url)
+            return
 
-        # Generic fallback
-        self.voice.speak(f"Opening {intent.app_name}, Boss.")
-        self.sys.open_app(intent.app_name)
+        # 2. Known desktop applications & aliases
+        app_aliases = {
+            "vs code": "Visual Studio Code",
+            "vscode": "Visual Studio Code",
+            "code": "Visual Studio Code",
+            "visual studio code": "Visual Studio Code",
+            "chrome": "Google Chrome",
+            "google chrome": "Google Chrome",
+            "safari": "Safari",
+            "terminal": "Terminal",
+            "iterm": "iTerm",
+            "iterm2": "iTerm",
+            "finder": "Finder",
+            "files": "Finder",
+            "my files": "Finder",
+            "discord": "Discord",
+            "telegram": "Telegram",
+            "whatsapp": "WhatsApp",
+            "spotify": "Spotify",
+            "music": "Music",
+            "apple music": "Music",
+            "calculator": "Calculator",
+            "notes": "Notes",
+            "apple notes": "Notes",
+            "settings": "System Settings",
+            "system settings": "System Settings",
+            "system preferences": "System Settings",
+            "calendar": "Calendar",
+            "messages": "Messages",
+            "imessage": "Messages",
+            "mail": "Mail",
+            "photos": "Photos",
+            "maps": "Maps",
+            "reminders": "Reminders",
+            "slack": "Slack",
+            "vlc": "VLC",
+            "obs": "OBS",
+            "antigravity": "Antigravity IDE",
+            "antigravity ide": "Antigravity IDE",
+            "brave": "Brave Browser",
+            "firefox": "Firefox",
+            "capcut": "CapCut",
+        }
+
+        target_compact = re.sub(r'[\s\-_]+', '', target)
+        matched_app = None
+        for alias, app_name in app_aliases.items():
+            alias_compact = re.sub(r'[\s\-_]+', '', alias)
+            if target == alias or target_compact == alias_compact or alias in target:
+                matched_app = app_name
+                break
+
+        app_to_open = matched_app or target
+
+        # Launch via SystemControl
+        self.gui.log_message(f"🚀 Opening {app_to_open}", "JARVIS")
+        success = self.sys.open_app(app_to_open)
+        if success:
+            self.voice.speak(f"Opening {app_to_open}, Boss.")
+        else:
+            self.voice.speak(f"Couldn't find app {target}. Searching for it on Google, Boss.")
+            webbrowser.open(f"https://www.google.com/search?q={urllib.parse.quote(target)}")
 
     # ── Music Handler ─────────────────────────────────────────
 
@@ -2553,16 +2708,27 @@ class Jarvis:
                     if self._has_wake_word(text):
                         self.active_mode  = True
                         self.active_since = time.time()
-                        self.gui.set_status("LISTENING")
                         cmd = self._strip_wake(text)
                         if cmd:
-                            self.voice.speak_sync("Yes Boss.")
+                            self.gui.set_status("ACTIVE")
                             self.processor.process(cmd)
-                            self.active_mode = False
-                            self.gui.set_status("IDLE")
+                            self.active_since = time.time()
+                            self.gui.set_status("LISTENING")
                         else:
                             self.voice.speak_sync("Yes Boss.")
                             self.gui.set_status("LISTENING")
+                    elif any(text.startswith(w) for w in (
+                        "open ", "launch ", "start ", "search for ", "search ", "google ",
+                        "play ", "volume ", "mute", "unmute", "lock screen", "lock",
+                        "what time", "what date", "time is it"
+                    )):
+                        # Direct standard desktop commands also respond immediately
+                        self.active_mode  = True
+                        self.active_since = time.time()
+                        self.gui.set_status("ACTIVE")
+                        self.processor.process(text)
+                        self.active_since = time.time()
+                        self.gui.set_status("LISTENING")
                 else:
                     self.processor.process(text)
                     self.last_activity = time.time()
