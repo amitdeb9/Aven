@@ -1196,6 +1196,13 @@ class VoiceEngine:
             return False
         self._last_spoken = {"text": text, "time": now}
 
+        # Immediately interrupt any previous speech so voices never overlap
+        if self._tts_proc and self._tts_proc.poll() is None:
+            try:
+                self._tts_proc.terminate()
+            except Exception:
+                pass
+
         def _run():
             with self._tts_lock:
                 self.is_speaking.set()
@@ -1868,13 +1875,7 @@ class CommandProcessor:
         self.gui.log_message(cmd, "USER")
         logger.info(f"💬 Processing: {cmd}")
 
-        # Proactive python tip
-        if self.proactive:
-            py_kws = ("python", "code", "script", "function", "debug", "loop", "class", "error")
-            if any(kw in cmd for kw in py_kws):
-                threading.Thread(target=self.proactive.python_tip, daemon=True).start()
-
-        # Parse intent via Gemini
+        # Parse intent via LLM or rule engine
         self.gui.set_status("THINKING", "#FFFF00")
         intent = self.intent_parser.parse(cmd)
         self._dispatch(intent, raw_text)
