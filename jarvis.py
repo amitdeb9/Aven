@@ -669,13 +669,23 @@ class IntentParser:
             elif t_clean == wake:
                 return Intent(action="chat", query="hello", raw=text)
 
-        # ── Close / Quit App ─────────────────────────────────
-        close_match = re.search(r'^(?:close|quit|exit|stop|kill)\s+(.+)', t_clean)
-        if close_match:
-            target = close_match.group(1).strip()
+        # ── Quit App (Command + Q) ───────────────────────────
+        quit_match = re.search(r'^(?:quit|exit|force\s+close|terminate|kill)\s+(.+)', t_clean)
+        if quit_match:
+            target = quit_match.group(1).strip()
             if target in ("jarvis", "yourself", "all"):
                 return Intent(action="quit", raw=text)
-            return Intent(action="close_app", app_name=target, query=target, raw=text)
+            return Intent(action="quit_app", app_name=target, query=target, raw=text)
+
+        # ── Close Window / Red X Button (Command + W) ────────
+        close_match = re.search(r'^(?:close)\s*(.*)', t_clean)
+        if close_match:
+            target = close_match.group(1).strip()
+            if target in ("jarvis", "yourself"):
+                return Intent(action="quit", raw=text)
+            if target in ("", "window", "this", "this window", "current window", "tab", "this tab", "app"):
+                return Intent(action="close_window", app_name="", query=target, raw=text)
+            return Intent(action="close_window", app_name=target, query=target, raw=text)
 
         # ── 1. App & URL Opening ─────────────────────────────
         open_match = re.search(r'^(?:open|launch|start|go\s+to|visit|bring\s+up)\s+(.+)', t_clean)
@@ -1640,7 +1650,8 @@ class SystemControl:
             return False
 
     @staticmethod
-    def close_app(name: str) -> bool:
+    def quit_app(name: str) -> bool:
+        """Quit the entire application using Command+Q."""
         clean_target = name.strip()
         aliases = {
             "vs code": "Visual Studio Code",
@@ -1650,22 +1661,77 @@ class SystemControl:
             "google chrome": "Google Chrome",
             "safari": "Safari",
             "terminal": "Terminal",
+            "iterm": "iTerm",
             "finder": "Finder",
             "spotify": "Spotify",
+            "discord": "Discord",
+            "telegram": "Telegram",
+            "whatsapp": "WhatsApp",
+            "notes": "Notes",
         }
         app_name = aliases.get(clean_target.lower(), clean_target)
         try:
-            script = f'tell application "{app_name}" to quit'
+            # 1. Activate and send Command+Q via AppleScript
+            script = f'''
+            tell application "{app_name}" to activate
+            delay 0.1
+            tell application "System Events" to keystroke "q" using {{command down}}
+            '''
             r = subprocess.run(["osascript", "-e", script], capture_output=True, timeout=3)
             if r.returncode == 0:
-                logger.info(f"Closed app gracefully: {app_name}")
+                logger.info(f"Quit app via Command+Q: {app_name}")
                 return True
-            # Fallback killall
-            subprocess.run(["killall", app_name], capture_output=True, timeout=2)
-            return True
+            # Fallback: graceful quit
+            r2 = subprocess.run(["osascript", "-e", f'tell application "{app_name}" to quit'], capture_output=True, timeout=2)
+            return r2.returncode == 0
         except Exception as e:
-            logger.error(f"Close app error: {e}")
+            logger.error(f"Quit app error: {e}")
             return False
+
+    @staticmethod
+    def close_window(name: str = "") -> bool:
+        """Close current window/tab using Command+W (macOS Red X Button)."""
+        clean_target = name.strip()
+        aliases = {
+            "vs code": "Visual Studio Code",
+            "vscode": "Visual Studio Code",
+            "code": "Visual Studio Code",
+            "chrome": "Google Chrome",
+            "google chrome": "Google Chrome",
+            "safari": "Safari",
+            "terminal": "Terminal",
+            "iterm": "iTerm",
+            "finder": "Finder",
+            "spotify": "Spotify",
+            "discord": "Discord",
+            "telegram": "Telegram",
+            "whatsapp": "WhatsApp",
+            "notes": "Notes",
+        }
+        app_name = aliases.get(clean_target.lower(), clean_target) if clean_target else ""
+        try:
+            if app_name:
+                script = f'''
+                tell application "{app_name}" to activate
+                delay 0.05
+                tell application "System Events" to keystroke "w" using {{command down}}
+                '''
+            else:
+                script = 'tell application "System Events" to keystroke "w" using {command down}'
+            r = subprocess.run(["osascript", "-e", script], capture_output=True, timeout=3)
+            if r.returncode == 0:
+                logger.info(f"Closed window via Command+W (Red X Button): {app_name or 'active window'}")
+                return True
+            if pyautogui:
+                pyautogui.hotkey("command", "w")
+                return True
+            return False
+        except Exception as e:
+            logger.error(f"Close window error: {e}")
+            return False
+
+    # Backwards compatibility alias
+    close_app = quit_app
 
 
 # ══════════════════════════════════════════════════════════════
@@ -1893,8 +1959,10 @@ class CommandProcessor:
             self._handle_screen(intent)
         elif a in ("open_app", "open_url"):
             self._handle_open(intent)
-        elif a == "close_app":
-            self._handle_close(intent)
+        elif a == "quit_app":
+            self._handle_quit_app(intent)
+        elif a in ("close_app", "close_window"):
+            self._handle_close_window(intent)
         elif a == "music":
             self._handle_music(intent)
         elif a == "volume_up":
@@ -2161,17 +2229,27 @@ class CommandProcessor:
             self.voice.speak(f"Couldn't find app {target}. Searching for it on Google, Boss.")
             webbrowser.open(f"https://www.google.com/search?q={urllib.parse.quote(target)}")
 
-    def _handle_close(self, intent: Intent):
+    def _handle_quit_app(self, intent: Intent):
         target = intent.app_name or intent.query or ""
         if not target:
-            self.voice.speak("Which application should I close, Boss?")
+            self.voice.speak("Which application should I quit, Boss?")
             return
-        self.gui.log_message(f"🛑 Closing {target}", "JARVIS")
-        success = self.sys.close_app(target)
+        self.gui.log_message(f"🛑 Quitting {target} (Cmd+Q)", "JARVIS")
+        success = self.sys.quit_app(target)
         if success:
-            self.voice.speak(f"Closed {target}, Boss.")
+            self.voice.speak(f"Quit {target}, Boss.")
         else:
-            self.voice.speak(f"Couldn't close {target}, Boss.")
+            self.voice.speak(f"Couldn't quit {target}, Boss.")
+
+    def _handle_close_window(self, intent: Intent):
+        target = intent.app_name or intent.query or ""
+        self.gui.log_message(f"❌ Closing window {target} (Cmd+W)", "JARVIS")
+        success = self.sys.close_window(target)
+        if success:
+            label = f"{target} window" if target else "window"
+            self.voice.speak(f"Closed {label}, Boss.")
+        else:
+            self.voice.speak("Couldn't close window, Boss.")
 
     # ── Music Handler ─────────────────────────────────────────
 
