@@ -205,9 +205,10 @@ class Config:
     MESSAGING_APPS = ["Messages", "WhatsApp", "Discord", "Telegram"]
 
     # Proactive
-    PROACTIVE_IDLE_THRESHOLD = 300
+    PROACTIVE_IDLE_THRESHOLD = int(os.getenv("IDLE_CHECK_SECONDS", "1200"))   # 20 minutes of quiet before check-in
     PROACTIVE_LATE_NIGHT_HOUR = 23
-    PROACTIVE_INTERVAL = 60
+    PROACTIVE_INTERVAL = 30
+    WATER_REMINDER_MINUTES = int(os.getenv("WATER_REMINDER_MINUTES", "45"))   # Every 45 minutes
 
     # Conversation memory
     MAX_HISTORY_TURNS = 12   # how many user/assistant turns to keep
@@ -669,23 +670,13 @@ class IntentParser:
             elif t_clean == wake:
                 return Intent(action="chat", query="hello", raw=text)
 
-        # ── Quit App (Command + Q) ───────────────────────────
-        quit_match = re.search(r'^(?:quit|exit|force\s+close|terminate|kill)\s+(.+)', t_clean)
-        if quit_match:
-            target = quit_match.group(1).strip()
-            if target in ("jarvis", "yourself", "all"):
-                return Intent(action="quit", raw=text)
-            return Intent(action="quit_app", app_name=target, query=target, raw=text)
-
-        # ── Close Window / Red X Button (Command + W) ────────
-        close_match = re.search(r'^(?:close)\s*(.*)', t_clean)
+        # ── Close / Quit App ─────────────────────────────────
+        close_match = re.search(r'^(?:close|quit|exit|stop|kill)\s+(.+)', t_clean)
         if close_match:
             target = close_match.group(1).strip()
-            if target in ("jarvis", "yourself"):
+            if target in ("jarvis", "yourself", "all"):
                 return Intent(action="quit", raw=text)
-            if target in ("", "window", "this", "this window", "current window", "tab", "this tab", "app"):
-                return Intent(action="close_window", app_name="", query=target, raw=text)
-            return Intent(action="close_window", app_name=target, query=target, raw=text)
+            return Intent(action="close_app", app_name=target, query=target, raw=text)
 
         # ── 1. App & URL Opening ─────────────────────────────
         open_match = re.search(r'^(?:open|launch|start|go\s+to|visit|bring\s+up)\s+(.+)', t_clean)
@@ -1485,7 +1476,11 @@ class ProactiveAssistant:
         "Boss, still there? Need anything?",
         "Sir, you've been quiet. Everything alright?",
         "Boss, working on something? I'm here if you need me.",
-        "Sir, don't forget to hydrate. Water is important.",
+    ]
+    _WATER_MSGS = [
+        "Sir, don't forget to drink water. Stay hydrated.",
+        "Boss, quick reminder to drink some water and stay refreshed.",
+        "Sir, it's been 45 minutes. Remember to hydrate.",
     ]
     _LATE_MSGS = [
         "Boss, it's past midnight. You should rest.",
@@ -1499,11 +1494,13 @@ class ProactiveAssistant:
         "Sir, Python's debugger (pdb) is your best friend for tricky bugs.",
     ]
 
-    def __init__(self, voice: VoiceEngine, get_last_activity):
+    def __init__(self, voice: VoiceEngine, get_last_activity, is_mic_on=None):
         self.voice = voice
         self.get_last_activity = get_last_activity
+        self.is_mic_on = is_mic_on or (lambda: True)
         self.is_running = False
         self._last_proactive = time.time()
+        self._last_water_reminder = time.time()
         self._tip_idx = 0
 
     def start(self):
@@ -1515,7 +1512,7 @@ class ProactiveAssistant:
         self.is_running = False
 
     def _loop(self):
-        time.sleep(60)
+        time.sleep(30)
         while self.is_running:
             try:
                 self._check()
@@ -1524,13 +1521,30 @@ class ProactiveAssistant:
             time.sleep(Config.PROACTIVE_INTERVAL)
 
     def _check(self):
-        now = time.time()
-        if now - self._last_proactive < 180:
+        # If microphone is MUTED, never speak proactive reminders
+        if not self.is_mic_on():
             return
+
+        now = time.time()
+
+        # 1. Water Reminder — strictly every 45 minutes
+        water_interval = Config.WATER_REMINDER_MINUTES * 60
+        if (now - self._last_water_reminder) >= water_interval:
+            self._last_water_reminder = now
+            self._say(random.choice(self._WATER_MSGS))
+            return
+
+        # Throttle general proactive messages to at least 10 minutes apart
+        if now - self._last_proactive < 600:
+            return
+
+        # 2. Late night check (after 11 PM)
         hour = datetime.now().hour
         if hour >= Config.PROACTIVE_LATE_NIGHT_HOUR or hour < 5:
             self._say(random.choice(self._LATE_MSGS))
             return
+
+        # 3. Idle check-in (after 20 minutes of no user activity)
         if now - self.get_last_activity() >= Config.PROACTIVE_IDLE_THRESHOLD:
             self._say(random.choice(self._IDLE_MSGS))
 
@@ -1650,8 +1664,7 @@ class SystemControl:
             return False
 
     @staticmethod
-    def quit_app(name: str) -> bool:
-        """Quit the entire application using Command+Q."""
+    def close_app(name: str) -> bool:
         clean_target = name.strip()
         aliases = {
             "vs code": "Visual Studio Code",
@@ -1661,77 +1674,22 @@ class SystemControl:
             "google chrome": "Google Chrome",
             "safari": "Safari",
             "terminal": "Terminal",
-            "iterm": "iTerm",
             "finder": "Finder",
             "spotify": "Spotify",
-            "discord": "Discord",
-            "telegram": "Telegram",
-            "whatsapp": "WhatsApp",
-            "notes": "Notes",
         }
         app_name = aliases.get(clean_target.lower(), clean_target)
         try:
-            # 1. Activate and send Command+Q via AppleScript
-            script = f'''
-            tell application "{app_name}" to activate
-            delay 0.1
-            tell application "System Events" to keystroke "q" using {{command down}}
-            '''
+            script = f'tell application "{app_name}" to quit'
             r = subprocess.run(["osascript", "-e", script], capture_output=True, timeout=3)
             if r.returncode == 0:
-                logger.info(f"Quit app via Command+Q: {app_name}")
+                logger.info(f"Closed app gracefully: {app_name}")
                 return True
-            # Fallback: graceful quit
-            r2 = subprocess.run(["osascript", "-e", f'tell application "{app_name}" to quit'], capture_output=True, timeout=2)
-            return r2.returncode == 0
+            # Fallback killall
+            subprocess.run(["killall", app_name], capture_output=True, timeout=2)
+            return True
         except Exception as e:
-            logger.error(f"Quit app error: {e}")
+            logger.error(f"Close app error: {e}")
             return False
-
-    @staticmethod
-    def close_window(name: str = "") -> bool:
-        """Close current window/tab using Command+W (macOS Red X Button)."""
-        clean_target = name.strip()
-        aliases = {
-            "vs code": "Visual Studio Code",
-            "vscode": "Visual Studio Code",
-            "code": "Visual Studio Code",
-            "chrome": "Google Chrome",
-            "google chrome": "Google Chrome",
-            "safari": "Safari",
-            "terminal": "Terminal",
-            "iterm": "iTerm",
-            "finder": "Finder",
-            "spotify": "Spotify",
-            "discord": "Discord",
-            "telegram": "Telegram",
-            "whatsapp": "WhatsApp",
-            "notes": "Notes",
-        }
-        app_name = aliases.get(clean_target.lower(), clean_target) if clean_target else ""
-        try:
-            if app_name:
-                script = f'''
-                tell application "{app_name}" to activate
-                delay 0.05
-                tell application "System Events" to keystroke "w" using {{command down}}
-                '''
-            else:
-                script = 'tell application "System Events" to keystroke "w" using {command down}'
-            r = subprocess.run(["osascript", "-e", script], capture_output=True, timeout=3)
-            if r.returncode == 0:
-                logger.info(f"Closed window via Command+W (Red X Button): {app_name or 'active window'}")
-                return True
-            if pyautogui:
-                pyautogui.hotkey("command", "w")
-                return True
-            return False
-        except Exception as e:
-            logger.error(f"Close window error: {e}")
-            return False
-
-    # Backwards compatibility alias
-    close_app = quit_app
 
 
 # ══════════════════════════════════════════════════════════════
@@ -1959,10 +1917,8 @@ class CommandProcessor:
             self._handle_screen(intent)
         elif a in ("open_app", "open_url"):
             self._handle_open(intent)
-        elif a == "quit_app":
-            self._handle_quit_app(intent)
-        elif a in ("close_app", "close_window"):
-            self._handle_close_window(intent)
+        elif a == "close_app":
+            self._handle_close(intent)
         elif a == "music":
             self._handle_music(intent)
         elif a == "volume_up":
@@ -2229,27 +2185,17 @@ class CommandProcessor:
             self.voice.speak(f"Couldn't find app {target}. Searching for it on Google, Boss.")
             webbrowser.open(f"https://www.google.com/search?q={urllib.parse.quote(target)}")
 
-    def _handle_quit_app(self, intent: Intent):
+    def _handle_close(self, intent: Intent):
         target = intent.app_name or intent.query or ""
         if not target:
-            self.voice.speak("Which application should I quit, Boss?")
+            self.voice.speak("Which application should I close, Boss?")
             return
-        self.gui.log_message(f"🛑 Quitting {target} (Cmd+Q)", "JARVIS")
-        success = self.sys.quit_app(target)
+        self.gui.log_message(f"🛑 Closing {target}", "JARVIS")
+        success = self.sys.close_app(target)
         if success:
-            self.voice.speak(f"Quit {target}, Boss.")
+            self.voice.speak(f"Closed {target}, Boss.")
         else:
-            self.voice.speak(f"Couldn't quit {target}, Boss.")
-
-    def _handle_close_window(self, intent: Intent):
-        target = intent.app_name or intent.query or ""
-        self.gui.log_message(f"❌ Closing window {target} (Cmd+W)", "JARVIS")
-        success = self.sys.close_window(target)
-        if success:
-            label = f"{target} window" if target else "window"
-            self.voice.speak(f"Closed {label}, Boss.")
-        else:
-            self.voice.speak("Couldn't close window, Boss.")
+            self.voice.speak(f"Couldn't close {target}, Boss.")
 
     # ── Music Handler ─────────────────────────────────────────
 
@@ -2660,7 +2606,11 @@ class Jarvis:
         self._mic_on       = True
 
         self.monitor   = MessageMonitor(self.msg_ctx, self.voice)
-        self.proactive = ProactiveAssistant(self.voice, lambda: self.last_activity)
+        self.proactive = ProactiveAssistant(
+            self.voice,
+            get_last_activity=lambda: self.last_activity,
+            is_mic_on=lambda: self._mic_on,
+        )
 
         # ── v5.0 Agents ──────────────────────────────────────
         self.computer_use  = None
