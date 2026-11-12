@@ -3,7 +3,7 @@
 ╔══════════════════════════════════════════════════════════════╗
 ║   JARVIS MENU BAR — macOS Status Bar App (rumps)            ║
 ║   Thread-safe background daemon with mic toggle, call mute,  ║
-║   live agent status, recent conversation, & system actions.  ║
+║   live agent status, quick actions, & settings.              ║
 ╚══════════════════════════════════════════════════════════════╝
 """
 
@@ -14,7 +14,7 @@ import subprocess
 import threading
 import logging
 from datetime import datetime
-from typing import Optional, Callable, Dict, List
+from typing import Optional, Callable, Dict
 
 try:
     import rumps
@@ -109,10 +109,6 @@ class JarvisMenuBar:
         self._status = "IDLE"
         self._mic_on = True
         self._notifications_enabled = True
-        self._last_user_text = ""
-        self._last_jarvis_text = ""
-        self._history: List[tuple] = []  # [(source, text, time_str)]
-        self._lock = threading.Lock()
 
         # External callbacks from Jarvis core
         self._mic_toggle_callback: Optional[Callable[[bool], None]] = None
@@ -132,11 +128,6 @@ class JarvisMenuBar:
         self._status_item = rumps.MenuItem("🟢 Status: IDLE", callback=self._on_status_clicked)
         self._mic_item = rumps.MenuItem("🎤 Mic: ON (Click to Mute)", callback=self._on_mic_toggle)
         self._mute_calls_item = rumps.MenuItem("🔇 Mute Active Calls", callback=self._on_mute_calls)
-
-        # ── Recent Activity Submenu ───────────────────────────
-        self._recent_menu = rumps.MenuItem("💬 Recent Activity")
-        self._recent_placeholder = rumps.MenuItem("No activity yet", callback=None)
-        self._recent_menu.add(self._recent_placeholder)
 
         # ── Quick Actions Submenu ─────────────────────────────
         self._quick_menu = rumps.MenuItem("⚡ Quick Actions")
@@ -165,14 +156,9 @@ class JarvisMenuBar:
         # ── Settings Submenu ──────────────────────────────────
         self._settings_menu = rumps.MenuItem("⚙️ Settings")
         self._notif_toggle_item = rumps.MenuItem("🔔 Notifications: ON", callback=self._on_toggle_notifications)
-        self._open_project_item = rumps.MenuItem("📂 Open Project Folder", callback=self._on_open_project)
-        self._view_logs_item = rumps.MenuItem("📄 View Today's Log File", callback=self._on_view_logs)
         self._about_item = rumps.MenuItem("ℹ️ About Jarvis", callback=self._on_about)
 
         self._settings_menu.add(self._notif_toggle_item)
-        self._settings_menu.add(rumps.separator)
-        self._settings_menu.add(self._open_project_item)
-        self._settings_menu.add(self._view_logs_item)
         self._settings_menu.add(self._about_item)
 
         # ── Quit Item ─────────────────────────────────────────
@@ -184,7 +170,6 @@ class JarvisMenuBar:
             self._mic_item,
             self._mute_calls_item,
             rumps.separator,
-            self._recent_menu,
             self._quick_menu,
             self._agents_menu,
             rumps.separator,
@@ -239,56 +224,12 @@ class JarvisMenuBar:
         _run_on_main(_apply)
 
     def log_message(self, message: str, source: str = "SYS"):
-        """Log message, record conversation history, and dispatch notifications."""
+        """Log message to console stream and dispatch notifications without saving files or recent message history."""
         ts = datetime.now().strftime("%H:%M")
         src = source.upper().strip()
         icon = "👤" if src == "USER" else ("🤖" if src == "JARVIS" else "⚙️")
         log_line = f"[{ts}] {icon} {message}"
         logger.info(log_line)
-
-        # Track history
-        with self._lock:
-            self._history.append((src, message, ts))
-            if len(self._history) > 12:
-                self._history.pop(0)
-
-            if src == "USER":
-                self._last_user_text = message
-            elif src == "JARVIS":
-                self._last_jarvis_text = message
-
-        # Update submenu on main thread
-        def _update_recent():
-            try:
-                self._recent_menu.clear()
-                with self._lock:
-                    if not self._history:
-                        self._recent_menu.add(rumps.MenuItem("No activity yet", callback=None))
-                        return
-
-                    # Show most recent entries at the top
-                    for entry_src, entry_msg, entry_ts in reversed(self._history[-8:]):
-                        prefix = "👤 Boss: " if entry_src == "USER" else ("🤖 Jarvis: " if entry_src == "JARVIS" else "⚙️ ")
-                        clean_msg = " ".join(entry_msg.split())
-                        short_text = clean_msg[:48] + "…" if len(clean_msg) > 48 else clean_msg
-                        item_title = f"[{entry_ts}] {prefix}{short_text}"
-
-                        # Closure for copying full message on click
-                        def _make_copy_cb(full_text):
-                            def _cb(_):
-                                self._copy_to_clipboard(full_text)
-                                self._notify("Copied to Clipboard", full_text[:120])
-                            return _cb
-
-                        self._recent_menu.add(rumps.MenuItem(item_title, callback=_make_copy_cb(entry_msg)))
-
-                    self._recent_menu.add(rumps.separator)
-                    self._recent_menu.add(rumps.MenuItem("📋 Copy Last Response", callback=self._on_copy_last_response))
-                    self._recent_menu.add(rumps.MenuItem("🗑️ Clear History", callback=self._on_clear_history))
-            except Exception as e:
-                logger.debug(f"Error updating recent menu: {e}")
-
-        _run_on_main(_update_recent)
 
         # Native macOS notification for notable Jarvis speech responses
         if src == "JARVIS" and self._notifications_enabled and len(message) > 8:
@@ -300,7 +241,6 @@ class JarvisMenuBar:
         """Update live status of any registered Jarvis agent in the Agents submenu."""
         def _apply():
             name_key = agent_name.lower().strip()
-            # Canonicalize name
             alias_map = {
                 "computer_use": "computer_use", "cua": "computer_use",
                 "shell": "shell", "shell_exec": "shell", "terminal": "shell",
@@ -388,7 +328,6 @@ class JarvisMenuBar:
         info = (
             f"Current State: {self._status.upper()}\n"
             f"Microphone: {mic_status}\n"
-            f"Last User Input: '{self._last_user_text or 'None'}'\n"
             f"Time: {datetime.now().strftime('%I:%M:%S %p')}"
         )
         try:
@@ -460,41 +399,12 @@ class JarvisMenuBar:
                 self._notify(label, f"Status: {status_text} — {desc[:100]}")
         return _handler
 
-    def _on_copy_last_response(self, sender):
-        """Copy last assistant response to macOS clipboard."""
-        if self._last_jarvis_text:
-            self._copy_to_clipboard(self._last_jarvis_text)
-            self._notify("Copied to Clipboard", self._last_jarvis_text[:120])
-        else:
-            self._notify("Clipboard", "No recent response to copy.")
-
-    def _on_clear_history(self, sender):
-        """Clear recent history submenu."""
-        with self._lock:
-            self._history.clear()
-        self._recent_menu.clear()
-        self._recent_menu.add(rumps.MenuItem("No activity yet", callback=None))
-
     def _on_toggle_notifications(self, sender):
         """Toggle macOS notification banners."""
         self._notifications_enabled = not self._notifications_enabled
         state_str = "ON" if self._notifications_enabled else "OFF"
         sender.title = f"🔔 Notifications: {state_str}"
         self._notify("Notifications", f"Jarvis macOS notifications are now {state_str}.")
-
-    def _on_open_project(self, sender):
-        """Open Jarvis project folder in Finder."""
-        proj_dir = os.path.dirname(os.path.abspath(__file__))
-        subprocess.run(["open", proj_dir], check=False)
-
-    def _on_view_logs(self, sender):
-        """Open today's log file in Console or TextEdit."""
-        log_name = f"jarvis_{datetime.now():%Y%m%d}.log"
-        log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs", log_name)
-        if os.path.exists(log_path):
-            subprocess.run(["open", "-a", "Console", log_path], check=False)
-        else:
-            self._notify("Logs", "No log file found for today yet.")
 
     def _on_about(self, sender):
         """Show about dialog."""
@@ -543,15 +453,6 @@ class JarvisMenuBar:
         self.app.run()
 
     # ── Helper Utilities ──────────────────────────────────────
-
-    @staticmethod
-    def _copy_to_clipboard(text: str):
-        """Copy text to macOS clipboard using pbcopy."""
-        try:
-            proc = subprocess.Popen(["pbcopy"], stdin=subprocess.PIPE)
-            proc.communicate(text.encode("utf-8"), timeout=2)
-        except Exception as e:
-            logger.debug(f"pbcopy error: {e}")
 
     @staticmethod
     def _notify(title: str, message: str):

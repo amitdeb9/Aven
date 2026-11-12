@@ -274,18 +274,14 @@ class Config:
 # ══════════════════════════════════════════════════════════════
 
 def _setup_logging() -> logging.Logger:
-    os.makedirs("logs", exist_ok=True)
     log = logging.getLogger("jarvis")
     log.setLevel(logging.INFO)
     if log.handlers:
         log.handlers.clear()
     fmt = logging.Formatter("%(asctime)s | %(levelname)-8s | %(message)s")
-    fh  = logging.FileHandler(f"logs/jarvis_{datetime.now():%Y%m%d}.log", encoding="utf-8")
-    fh.setFormatter(fmt)
     sh  = logging.StreamHandler()
     sh.setFormatter(fmt)
     sh.setLevel(logging.INFO)
-    log.addHandler(fh)
     log.addHandler(sh)
     return log
 
