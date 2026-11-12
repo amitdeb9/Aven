@@ -1737,6 +1737,9 @@ class VoiceEngine:
             (r'\b(?:better\s*e|batter\s*e|betary|batry)\b', 'battery'),
             (r'\b(?:full\s*screen|fool\s*screen)\b', 'fullscreen'),
             (r'\b(?:mini\s*mice|mini\s*maze|mini\s*my)\b', 'minimize'),
+            (r'\b(?:talck|tlack|tock\s+with|tuck\s+with)\b', lambda m: 'talk with' if 'with' in m.group(0).lower() else 'talk'),
+            (r'\b(?:complate|compleat)\b', 'complete'),
+            (r'\b(?:ad\s*vise|ad\s*vice)\b', 'advice'),
         ]
         for pat, rep in fixes:
             text = re.sub(pat, rep, text, flags=re.IGNORECASE)
@@ -4149,26 +4152,44 @@ class Jarvis:
         if self._use_menubar:
             self.gui.set_mic_callback(self._on_mic_toggle)
             self.gui.set_quit_callback(self._on_quit_from_menu)
-            # Update agent status in menu
-            for name, agent in [("computer_use", self.computer_use),
-                                ("shell", self.shell_exec),
-                                ("files", self.file_mgr),
-                                ("web", self.web_agent),
-                                ("scheduler", self.scheduler)]:
-                self.gui.set_agent_status(name, agent is not None)
+            if hasattr(self.gui, "set_mute_calls_callback"):
+                self.gui.set_mute_calls_callback(self._on_mute_calls_from_menu)
+            if hasattr(self.gui, "set_screenshot_callback"):
+                self.gui.set_screenshot_callback(self._on_screenshot_from_menu)
+            if hasattr(self.gui, "set_dnd_callback"):
+                self.gui.set_dnd_callback(self._on_dnd_from_menu)
+
+            # Update all live agents in status bar menu
+            agent_roster = [
+                ("computer_use", self.computer_use is not None),
+                ("shell", self.shell_exec is not None),
+                ("files", self.file_mgr is not None),
+                ("web", self.web_agent is not None),
+                ("scheduler", self.scheduler is not None),
+                ("discord", DiscordAndCallAgent is not None),
+                ("screen_reader", self.screen_reader is not None),
+                ("ai", self.ai is not None),
+                ("voice", self.voice is not None),
+                ("monitor", self.monitor is not None),
+            ]
+            for name, online in agent_roster:
+                self.gui.set_agent_status(name, online)
 
         agents_online = sum(1 for a in [self.computer_use, self.shell_exec,
-                                         self.file_mgr, self.web_agent, self.scheduler] if a)
+                                         self.file_mgr, self.web_agent, self.scheduler,
+                                         DiscordAndCallAgent, self.screen_reader, self.ai, self.voice] if a)
         self.gui.log_message(f"Jarvis v5.0 Online — {agents_online} agents active", "JARVIS")
-        logger.info(f"✅ Initialization complete — {agents_online}/5 agents online")
+        logger.info(f"✅ Initialization complete — {agents_online} agents online")
 
-    # ── Mic Toggle ────────────────────────────────────────────
+    # ── Menu Bar & Mic Callbacks ──────────────────────────────
 
     def _on_mic_toggle(self, mic_on: bool):
-        """Called when mic is toggled from menu bar."""
+        """Called when mic is toggled from menu bar or voice command."""
         self._mic_on = mic_on
         self.voice.set_mic_muted(not mic_on)
         self.proactive.on_mic_toggle(mic_on)
+        if hasattr(self.gui, "set_mic_state"):
+            self.gui.set_mic_state(mic_on)
         if mic_on:
             self.voice.speak("Microphone on, Boss.")
             self.gui.set_status("IDLE")
@@ -4176,6 +4197,44 @@ class Jarvis:
             self.voice.speak("Microphone off, Boss.")
             self.gui.set_status("MIC OFF")
         logger.info(f"🎤 Mic toggle: {'ON' if mic_on else 'OFF'}")
+
+    def _on_mute_calls_from_menu(self):
+        """Called when user clicks Mute Active Calls in menu bar."""
+        if not DiscordAndCallAgent:
+            self.gui.log_message("Call agent not available", "SYS")
+            return
+        try:
+            muted = DiscordAndCallAgent.auto_mute_all_active_calls()
+            if muted:
+                msg = f"Muted {', '.join(muted)} mic"
+                self.voice.speak(msg)
+                self.gui.log_message(f"🔇 {msg}", "JARVIS")
+            else:
+                self.voice.speak("No active call mic to mute, Boss.")
+                self.gui.log_message("No active call mic to mute", "SYS")
+        except Exception as e:
+            logger.error(f"Mute calls from menu error: {e}")
+
+    def _on_screenshot_from_menu(self):
+        """Called when user clicks Take Screenshot in menu bar."""
+        try:
+            path = self.processor.sys.take_screenshot()
+            if path:
+                self.gui.log_message(f"📸 Screenshot saved: {os.path.basename(path)}", "JARVIS")
+                self.voice.speak("Screenshot captured and saved to Desktop, Boss.")
+            else:
+                self.gui.log_message("Screenshot failed", "SYS")
+        except Exception as e:
+            logger.error(f"Screenshot from menu error: {e}")
+
+    def _on_dnd_from_menu(self, minutes: int = 5):
+        """Called when user toggles Do Not Disturb in menu bar."""
+        if self.monitor:
+            self.monitor.set_dnd(minutes)
+            self.gui.log_message(f"🔕 Do Not Disturb enabled for {minutes}m", "JARVIS")
+            self.voice.speak(f"Quiet mode enabled for {minutes} minutes, Boss.")
+        else:
+            self.gui.log_message("Message monitor not active", "SYS")
 
     def _on_quit_from_menu(self):
         """Called when Quit is clicked in menu bar."""
