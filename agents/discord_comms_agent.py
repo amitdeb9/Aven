@@ -101,7 +101,7 @@ class DiscordAndCallAgent:
 
     # Bottom-left offsets in Discord window (calibrated against macOS Discord.app)
     # Offset is (dx_from_left, dy_above_bottom)
-    DISCORD_DISCONNECT_OFFSET = (281, 140)
+    DISCORD_DISCONNECT_OFFSET = (289, 158)
     DISCORD_MUTE_OFFSET       = (168, 37)
     DISCORD_DEAFEN_OFFSET     = (225, 37)
 
@@ -243,21 +243,83 @@ class DiscordAndCallAgent:
         return False, "Couldn't join Discord voice channel, Boss."
 
     @classmethod
+    def _find_discord_disconnect_coords(cls, bounds: Tuple[int, int, int, int]) -> Optional[Tuple[int, int]]:
+        """
+        Scan the Voice Connected panel area (x: wx + 265..310, y: wy + wh - 175..130)
+        to pinpoint the exact center of the Disconnect phone icon.
+        """
+        try:
+            wx, wy, ww, wh = bounds
+            scan_w = min(ww, 340)
+            scan_h = min(wh, 200)
+            scan_x = wx
+            scan_y = wy + wh - scan_h
+            path = "/tmp/jarvis_discord_voice_panel.png"
+            r = subprocess.run(
+                ["screencapture", "-x", "-R", f"{scan_x},{scan_y},{scan_w},{scan_h}", path],
+                capture_output=True, timeout=2
+            )
+            if r.returncode != 0 or not os.path.exists(path):
+                return None
+            im = Image.open(path).convert("RGB")
+            iw, ih = im.size
+            scale_x = iw / float(scan_w)
+            scale_y = ih / float(scan_h)
+
+            img_x1 = int(265 * scale_x)
+            img_x2 = int(310 * scale_x)
+            img_y1 = int((scan_h - 175) * scale_y)
+            img_y2 = int((scan_h - 135) * scale_y)
+
+            fg_xs, fg_ys = [], []
+            for y in range(max(0, img_y1), min(ih, img_y2), 2):
+                for x in range(max(0, img_x1), min(iw, img_x2), 2):
+                    r, g, b = im.getpixel((x, y))
+                    if (r > 130 and g > 130 and b > 130) or (r > 180 and g < 100 and b < 100):
+                        fg_xs.append(x)
+                        fg_ys.append(y)
+
+            if len(fg_xs) >= 8:
+                avg_x = sum(fg_xs) / len(fg_xs)
+                avg_y = sum(fg_ys) / len(fg_ys)
+                cx = int(scan_x + (avg_x / scale_x))
+                cy = int(scan_y + (avg_y / scale_y))
+                return (cx, cy)
+        except Exception as e:
+            logger.debug(f"Disconnect scan error: {e}")
+        return None
+
+    @classmethod
     def leave_discord_voice(cls) -> Tuple[bool, str]:
         """Leave / disconnect from the active Discord voice channel by clicking the Disconnect button."""
         if not cls._activate_app("Discord", wait_sec=0.2):
             return False, "Could not activate Discord, Boss."
 
         bounds = cls._get_window_bounds("Discord")
-        if bounds and pyautogui:
-            wx, wy, ww, wh = bounds
-            dx, dy = cls.DISCORD_DISCONNECT_OFFSET
-            click_x = wx + dx
-            click_y = wy + wh - dy
-            pyautogui.click(click_x, click_y)
-            logger.info(f"📴 Clicked Discord Disconnect button at ({click_x}, {click_y})")
+        if not bounds or not pyautogui:
+            return False, "Could not find the Discord window to disconnect, Boss."
+
+        wx, wy, ww, wh = bounds
+
+        # 1. Try finding red End Call button (if on call screen)
+        if cls._find_red_end_call_button(bounds, "Discord"):
             return True, "Left Discord voice channel, Boss."
-        return False, "Could not find the Discord window to disconnect, Boss."
+
+        # 2. Try visual detection of the Disconnect icon on the Voice Connected bar
+        coords = cls._find_discord_disconnect_coords(bounds)
+        if coords:
+            click_x, click_y = coords
+            pyautogui.click(click_x, click_y)
+            logger.info(f"📴 Clicked detected Discord Disconnect button at ({click_x}, {click_y})")
+            return True, "Left Discord voice channel, Boss."
+
+        # 3. Fallback to calibrated offset (289, 158)
+        dx, dy = cls.DISCORD_DISCONNECT_OFFSET
+        click_x = wx + dx
+        click_y = wy + wh - dy
+        pyautogui.click(click_x, click_y)
+        logger.info(f"📴 Clicked Discord Disconnect button at offset ({click_x}, {click_y})")
+        return True, "Left Discord voice channel, Boss."
 
     @classmethod
     def _is_discord_mic_muted(cls, bounds: Tuple[int, int, int, int]) -> Optional[bool]:
@@ -551,8 +613,17 @@ class DiscordAndCallAgent:
         """
         plat = platform.lower().strip()
 
-        if plat == "discord":
+        if plat in ("discord", "disc"):
             return cls.leave_discord_voice()
+
+        # If platform not specified, check Discord first if running and in voice/call
+        if not plat:
+            d_bounds = cls._get_window_bounds("Discord")
+            if d_bounds:
+                # If Discord is running, check if Voice Connected panel exists
+                if cls._find_discord_disconnect_coords(d_bounds) or cls._find_red_end_call_button(d_bounds, "Discord"):
+                    logger.info("☎️ Detected active Discord voice connection — disconnecting")
+                    return cls.leave_discord_voice()
 
         # Check which communication apps are running or frontmost
         target_apps = []
@@ -561,7 +632,7 @@ class DiscordAndCallAgent:
         elif plat in ("telegram", "tg"):
             target_apps = ["Telegram"]
         else:
-            target_apps = ["WhatsApp", "Telegram"]
+            target_apps = ["WhatsApp", "Telegram", "Discord"]
 
         for app in target_apps:
             bounds = cls._get_window_bounds(app)

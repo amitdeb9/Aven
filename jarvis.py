@@ -833,16 +833,29 @@ class IntentParser:
             return Intent(action="close_window", app_name=target, query=target, raw=text)
 
         # ── 0. Discord Voice, Mic, Channels & WhatsApp/Telegram/Meet Calls ──
+        # Discord Leave Voice / Disconnect Voice (checked first for instant accuracy)
+        if re.search(
+            r'^(?:leave|disconnect(?:\s+from)?|exit|cut|end|stop|drop)\s+(?:the\s+|my\s+)?(?:discord\s+)?voice(?:\s+chat|\s+channel|\s+call)?(?:\s+(?:on|in|from)\s+discord)?$'
+            r'|^discord\s+(?:leave|disconnect|exit|cut|end|drop)(?:\s+(?:voice|channel|chat|call))?$'
+            r'|^(?:leave|disconnect(?:\s+from)?|exit)\s+discord(?:\s+(?:voice|channel|chat|call))?$',
+            t_clean
+        ):
+            return Intent(action="discord_leave_voice", raw=text)
+
         # Cut / End Call (WhatsApp, Telegram, Discord, Google Meet)
         cut_m = re.search(
             r'^(?:cut|end|hang\s+up|disconnect|drop|stop|leave)\s+(?:the\s+|my\s+)?(?:(whatsapp|telegram|discord|google\s+meet|meet)\s+)?(?:voice\s+|video\s+)?calls?(?:\s+(?:on|in|from)\s+(whatsapp|telegram|discord|google\s+meet|meet))?$'
-            r'|^(?:hang\s+up|leave\s+meet|leave\s+google\s+meet)(?:\s+(?:on|in)\s+(whatsapp|telegram|discord|google\s+meet|meet))?$',
+            r'|^(?:hang\s+up|leave\s+meet|leave\s+google\s+meet)(?:\s+(?:on|in)\s+(whatsapp|telegram|discord|google\s+meet|meet))?$'
+            r'|^(?:cut|disconnect|hang\s+up|end|drop)\s+(whatsapp|telegram|discord|google\s+meet|meet)$'
+            r'|^(whatsapp|telegram|discord|google\s+meet|meet)\s+(?:cut|disconnect|hang\s+up|end|drop)(?:\s+call)?$',
             t_clean
         )
         if cut_m:
-            plat = (cut_m.group(1) or cut_m.group(2) or cut_m.group(3) or "").strip()
+            plat = (cut_m.group(1) or cut_m.group(2) or cut_m.group(3) or cut_m.group(4) or "").strip()
             if not plat and "meet" in t_clean:
                 plat = "meet"
+            elif not plat and "discord" in t_clean:
+                plat = "discord"
             return Intent(action="cut_call", platform=plat, raw=text)
 
         # Discord Join Voice
@@ -854,14 +867,6 @@ class IntentParser:
         if join_v:
             ch = (join_v.group(1) or join_v.group(2) or "voice").strip()
             return Intent(action="discord_join_voice", query=ch, raw=text)
-
-        # Discord Leave Voice
-        if re.search(
-            r'^(?:leave|disconnect(?:\s+from)?|exit)\s+(?:the\s+)?(?:discord\s+)?voice(?:\s+chat|\s+channel)?(?:\s+(?:on|in|from)\s+discord)?$'
-            r'|^discord\s+(?:leave|disconnect)(?:\s+voice)?$',
-            t_clean
-        ):
-            return Intent(action="discord_leave_voice", raw=text)
 
         # Unmute Mic on Discord / Meet / WhatsApp / Telegram (checked BEFORE mute)
         unmute_m = re.search(
@@ -1299,7 +1304,12 @@ Speak as a confident, caring AI with actual personality — like JARVIS from Iro
             return datetime.now().strftime("It's %I:%M %p, Boss.")
         if "date" in p:
             return datetime.now().strftime("Today is %A, %B %d, %Y, Boss.")
-        return f"I'm here, Boss. You can ask me to open apps like VS Code, open YouTube, or search for anything."
+        return random.choice([
+            "Boss, I didn't understand that.",
+            "Sir, I didn't understand that.",
+            "I'm sorry Boss, I didn't catch that.",
+            "Sir, I didn't quite get that. Could you repeat?",
+        ])
 
 
 # ══════════════════════════════════════════════════════════════
@@ -1703,6 +1713,9 @@ class VoiceEngine:
             (r'\b(?:worship|what\s*sap|watts\s*app|what\'?s\s*app|whatasapp|what\s*s\s*up\s*(?=(?:call|message)))\b', 'whatsapp'),
             (r'\b(?:telecom|intel\s*gam|tele\s*gram|teli\s*gram|\btg\b)\b', 'telegram'),
             (r'\b(?:google\s+meat|g\s+meet)\b', 'google meet'),
+            (r'\b(?:cudiscoard|cudiscord|cutdiscoard|cutdiscord|codiscoard|codiscord)\b', 'cut discord'),
+            (r'\b(?:cu|cut|kat|card|cart|caught|cod)\s*(?:the\s+)?(?:discoard|discord|dis\s*cord)\s*(?:call|calls|voice)?\b', 'cut discord call'),
+            (r'\b(?:leave|exit|disconnect)\s+(?:the\s+)?(?:discoard|discord)\s+(?:voice|channel|chat|call)?\b', 'leave discord voice'),
             (r'\b(?:dis\s*coard|dis\s*cord|this\s*cord|disc\s*cord|this\s*card|the\s*cord|discoard)\b', 'discord'),
             (r'\b(?:join\s+(?:vois|boys|boy|void|voic))\b', 'join voice'),
             (r'\b(?:(?:leave|live|leaf)\s+(?:vois|voice|boys|void))\b', 'leave voice'),
