@@ -117,6 +117,32 @@ All commands can be spoken directly (e.g. *"open VS Code"*) or preceded by your 
 
 ---
 
+## 🧑‍💼 9. Personal Assistant Suite & Smart Tools
+
+| Voice Command | Action |
+| :--- | :--- |
+| `good morning` / `morning briefing` / `daily briefing` / `brief me` | Executive audio briefing: time, date, personalized greeting, top to-dos, note count, battery status, and quote of the day |
+| `system health` / `system status` / `diagnostics` / `mac status` | Live offline Mac diagnostics: CPU load %, free RAM in GB, available disk space, and battery charging state |
+| `dark mode` / `light mode` / `toggle dark mode` | Instantly switches macOS between Dark Mode and Light Mode appearance |
+| `clean workspace` / `declutter` / `clear screen` | Minimizes and hides all inactive background windows (**`Cmd + Option + H`**) for focus |
+| `snap window left` / `snap right` / `split screen left` | Dynamically snaps the frontmost window to the left half or right half of the screen |
+| `maximize window` / `fullscreen window` | Snaps frontmost window to full desktop width and height |
+| `pomodoro` / `start pomodoro` / `focus session` | Launches an automated 25-minute Pomodoro focus sprint with voice alert on completion |
+| `network diagnostics` / `what is my ip` / `local ip` | Instant network check: Wi-Fi network SSID, local IP address, and internet connection |
+| `my name is <name>` / `call me <name>` | Sets your personal preferred name in persistent memory |
+| `who am i` / `what is my name` / `what do you remember about me` | Recalls saved personal profile, facts, and preferences from memory |
+| `remember that <fact>` / `don't forget that <fact>` | Commits custom facts, preferences, or secrets into persistent profile memory |
+| `clear my memory` / `forget everything` | Wipes personal profile facts and starts fresh |
+| `memo <text>` / `scratchpad <text>` | Instantly logs a timestamped memo directly to `~/Desktop/Jarvis_Scratchpad.txt` |
+| `save clipboard to notes` / `note clipboard` | Copies active macOS clipboard content straight into your notes |
+| `clear clipboard` / `empty clipboard` | Wipes macOS clipboard content for privacy |
+| `convert 100 USD to INR` / `100 EUR to USD` | Offline instant currency converter (USD, EUR, GBP, INR, BDT, etc.) |
+| `convert 25 celsius to fahrenheit` / `75 fahrenheit to celsius` | Instant temperature converter |
+| `convert 10 miles to km` / `5 feet to cm` | Instant distance and length converter |
+| `convert 50 kg to lbs` / `100 pounds to kg` | Instant weight converter |
+
+---
+
 ## 🎤 Voice Recognition Troubleshooting
 
 Run the live mic tester to see exactly what Jarvis hears:

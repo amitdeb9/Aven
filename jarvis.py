@@ -196,8 +196,10 @@ class Config:
     # Voice
     VOICE_NAME = os.getenv("VOICE_NAME", "Alex")
     VOICE_RATE = int(os.getenv("VOICE_SPEED", "190"))
-    STT_MODEL  = os.getenv("STT_MODEL", "small")   # small: accurate and fast on CPU
+    STT_MODEL  = os.getenv("STT_MODEL", "small.en")  # .en model: noticeably better on accented English (offline fallback)
     STT_LANGUAGE = os.getenv("STT_LANGUAGE", "en-IN")  # en-IN handles South Asian + Global English accents & names
+    VOICE_LOCK = os.getenv("VOICE_LOCK", "0") == "1"   # 1 = obey only the enrolled voice (voice_profile.npz)
+    VOICE_MATCH_THRESHOLD = float(os.getenv("VOICE_MATCH_THRESHOLD", "0.70"))
 
     # Audio
     SAMPLE_RATE    = 16000
@@ -647,6 +649,7 @@ class Intent:
     file_content: str = ""
     sub_action: str = ""    # e.g., create|read|delete for file_op
     raw: str      = ""
+    target_bool: Optional[bool] = None
 
 class IntentParser:
     """
@@ -735,7 +738,7 @@ class IntentParser:
 
         return quick_intent
 
-    def _rule_based(self, text: str) -> Intent:
+    def _rule_based(self, text: str, _rescue: bool = True) -> Intent:
         t = text.lower().strip()
         t_clean = re.sub(r'[^\w\s]', ' ', t)
         t_clean = re.sub(r'\s+', ' ', t_clean).strip()
@@ -751,7 +754,52 @@ class IntentParser:
         t_clean = re.sub(r'^(?:please|can\s+you|could\s+you|would\s+you)\s+', '', t_clean).strip()
         t_clean = re.sub(r'\s+please$', '', t_clean).strip()
 
-        # ── Daily Human Tools (checked first — very specific phrases) ──
+        # ── Daily Human Tools & Personal Assistant Suite (checked first) ──
+        if re.search(r'\b(?:good\s+morning|morning\s+briefing|daily\s+briefing|brief\s+me|daily\s+brief|morning\s+brief)\b', t_clean):
+            return Intent(action="morning_briefing", raw=text)
+        if re.search(r'\b(?:system\s+(?:health|status|diagnostics|performance|metrics)|mac\s+(?:health|status)|pc\s+status|health\s+check)\b', t_clean):
+            return Intent(action="system_health", raw=text)
+        if re.search(r'\b(?:dark\s+mode|light\s+mode|toggle\s+dark\s+mode|switch\s+to\s+dark\s+mode|switch\s+to\s+light\s+mode|appearance)\b', t_clean):
+            target = True if "dark" in t_clean and "light" not in t_clean else (False if "light" in t_clean and "dark" not in t_clean else None)
+            return Intent(action="dark_mode", target_bool=target, raw=text)
+        if re.search(r'\b(?:clean\s+workspace|declutter|hide\s+(?:other\s+|background\s+)?apps|clear\s+screen\s+clutter)\b', t_clean):
+            return Intent(action="clean_workspace", raw=text)
+        snap_m = re.search(r'\b(?:snap|split\s+screen|align\s+window)\b.*?\b(left|right|full|maximize)\b', t_clean) or \
+                 re.search(r'\b(?:maximize|fullscreen)\s+window\b', t_clean) or \
+                 re.search(r'\b(?:snap\s+left|snap\s+right)\b', t_clean)
+        if snap_m:
+            side = "left" if "left" in t_clean else ("right" if "right" in t_clean else "full")
+            return Intent(action="snap_window", query=side, raw=text)
+        if re.search(r'\b(?:pomodoro|focus\s+session|start\s+focus|focus\s+mode|work\s+session)\b', t_clean):
+            return Intent(action="pomodoro", raw=text)
+        if re.search(r'\b(?:network\s+(?:diagnostics|status|check)|(?:what\s+is\s+)?my\s+ip(?:\s+address)?|local\s+ip|ip\s+address)\b', t_clean):
+            return Intent(action="network_diagnostics", raw=text)
+        if re.search(r'\b(?:save|add|put|copy)\s+(?:my\s+|the\s+)?clipboard\s+(?:to\s+(?:my\s+)?notes?|note)\b', t_clean) or \
+           re.search(r'\b(?:note|save)\s+clipboard\b', t_clean):
+            return Intent(action="save_clipboard_note", raw=text)
+        if re.search(r'\b(?:clear|empty|erase)\s+(?:my\s+|the\s+)?clipboard\b', t_clean):
+            return Intent(action="clear_clipboard", raw=text)
+
+        # Personal Name & Long-Term Memory
+        name_m = re.search(r'^(?:my\s+name\s+is|call\s+me)\s+([a-zA-Z\s]+)$', t_clean)
+        if name_m and not any(w in t_clean for w in ("tired", "busy", "here", "ready", "going", "fine", "ok", "good")):
+            return Intent(action="set_user_name", query=name_m.group(1).strip(), raw=text)
+        if re.search(r'\b(?:who\s+am\s+i|what\s+is\s+my\s+name|what\s+do\s+you\s+remember\s+about\s+me|what\s+do\s+you\s+know\s+about\s+me|my\s+profile)\b', t_clean):
+            return Intent(action="recall_memory", raw=text)
+        rem_m = re.search(r'^(?:remember\s+(?:that\s+)?|dont\s+forget\s+(?:that\s+)?)(.+)', t_clean)
+        if rem_m:
+            return Intent(action="remember_fact", query=rem_m.group(1).strip(), raw=text)
+        if re.search(r'\b(?:clear|forget|erase|delete)\s+(?:all\s+)?(?:my\s+)?(?:memory|profile|facts\s+about\s+me)\b', t_clean):
+            return Intent(action="clear_memory", raw=text)
+
+        memo_m = re.search(r'^(?:memo|scratchpad|desktop\s+memo|quick\s+memo)\s+(.*)', t_clean)
+        if memo_m:
+            return Intent(action="desktop_memo", query=memo_m.group(1).strip(), raw=text)
+
+        conv_m = re.search(r'\b(?:convert\s+)?(\d+(?:\.\d+)?)\s*([a-zA-Z°]+)\s+(?:to|in)\s+([a-zA-Z°]+)\b', t_clean)
+        if conv_m and any(u in t_clean for u in ("usd", "dollar", "inr", "rupee", "eur", "euro", "gbp", "pound", "bdt", "taka", "celsius", "fahrenheit", "km", "mile", "meter", "feet", "inch", "cm", "kg", "lbs")):
+            return Intent(action="convert_units", query=t_clean, raw=text)
+
         if re.search(r'\b(?:cancel|stop|clear|delete)\s+(?:the\s+|all\s+|my\s+)?timers?\b', t_clean):
             return Intent(action="cancel_timer", raw=text)
         if re.search(r'\b(?:set\s+(?:a\s+|an\s+)?timer|timer\s+for|start\s+(?:a\s+)?timer|countdown)\b', t_clean):
@@ -760,7 +808,7 @@ class IntentParser:
             return Intent(action="clear_notes", raw=text)
         if re.search(r'\b(?:read|show|what\s+are|list|tell\s+me)\s+(?:all\s+)?(?:my\s+)?notes\b', t_clean) or t_clean in ("my notes", "notes list"):
             return Intent(action="read_notes", raw=text)
-        note_m = re.search(r'^(?:take\s+(?:a\s+)?note|make\s+(?:a\s+)?note|add\s+(?:a\s+)?note|note\s+down|write\s+down|note\s+that|remember\s+that)\s*(?:that\s+|of\s+|to\s+)?(.*)', t_clean)
+        note_m = re.search(r'^(?:take\s+(?:a\s+)?note|make\s+(?:a\s+)?note|add\s+(?:a\s+)?note|note\s+down|write\s+down|note\s+that)\s*(?:that\s+|of\s+|to\s+)?(.*)', t_clean)
         if note_m:
             return Intent(action="add_note", query=note_m.group(1).strip(), raw=text)
         if re.search(r'\b(?:clear|delete|erase)\s+(?:all\s+)?(?:my\s+)?(?:to\s*do|todo)s?(?:\s+list)?\b', t_clean):
@@ -1201,6 +1249,32 @@ class IntentParser:
         if any(w in t_clean for w in ("cancel task", "delete task")):
             return Intent(action="cancel_task", query=text, raw=text)
 
+        # ── 13. Fuzzy rescue: STT garbles short commands ("open vs code" → "open b code",
+        # "leave discord voice" → "leaf spot boys"). Snap to the closest known command
+        # when it's clearly intended, then re-parse the canonical text.
+        if _rescue and fuzz and 1 <= len(t_clean.split()) <= 5:
+            best, score = "", 0
+            for canon in (
+                "leave discord voice", "join discord voice", "cut discord call", "cut call",
+                "mute mic", "unmute mic", "mute discord", "unmute discord",
+                "open youtube", "close youtube", "open facebook", "close facebook",
+                "open chrome", "close chrome", "open vs code", "quit vs code",
+                "close window", "open terminal", "close terminal",
+                "open telegram", "close telegram", "open whatsapp", "close whatsapp",
+                "screenshot", "volume up", "volume down", "battery", "weather",
+                "morning briefing", "system health", "dark mode", "clean workspace",
+                "pomodoro", "network diagnostics",
+                "sleep my laptop", "minimize",
+            ):
+                s = fuzz.token_set_ratio(t_clean, canon)
+                if s > score:
+                    best, score = canon, s
+            if score >= 80:
+                logger.info(f"🎯 Fuzzy command match ({score:.0f}%): '{t_clean}' → '{best}'")
+                intent = self._rule_based(best, _rescue=False)
+                intent.raw = text
+                return intent
+
         return Intent(action="chat", query=text, raw=text)
 
 
@@ -1560,6 +1634,9 @@ class VoiceEngine:
         device, compute = self._best_device()
         self.whisper = WhisperModel(Config.STT_MODEL, device=device, compute_type=compute,
                                     cpu_threads=Config.STT_THREADS)
+        # Voice lock (only-my-voice): lazily loaded on first is_boss() call
+        self._speaker_enc = None
+        self._speaker_profile = None
         self.is_listening = False
         self.mic_muted    = False
         self.is_speaking  = threading.Event()
@@ -1581,7 +1658,7 @@ class VoiceEngine:
 
         logger.info(f"✅ Whisper ready: {Config.STT_MODEL} ({device}/{compute})")
         if self._sr_recognizer:
-            logger.info(f"✅ Hybrid STT ready: Google Speech ({Config.STT_LANGUAGE}) + Whisper offline fallback")
+            logger.info(f"✅ Hybrid STT ready: Whisper ({Config.STT_MODEL}) primary + Google Speech ({Config.STT_LANGUAGE}) fallback")
 
     @staticmethod
     def _best_device() -> Tuple[str, str]:
@@ -1608,6 +1685,42 @@ class VoiceEngine:
         pad = np.zeros(int(0.25 * Config.SAMPLE_RATE), dtype=np.float32)
         return np.concatenate([pad, audio, pad])
 
+    def is_boss(self, audio_bytes: bytes) -> bool:
+        """Voice lock: True if the utterance matches the enrolled voice profile.
+        Fails OPEN when VOICE_LOCK=0, no profile exists, or fingerprinting fails,
+        so the assistant never bricks itself over a bad sample."""
+        if not Config.VOICE_LOCK:
+            return True
+        if self._speaker_profile is None:
+            profile_path = "voice_profile.npz"
+            if not os.path.exists(profile_path):
+                logger.warning("Voice lock ON but no voice_profile.npz — run enroll_voice.py. Allowing everyone.")
+                return True
+            try:
+                import torch
+                torch.set_num_threads(4)  # avoid core contention with faster-whisper
+                from resemblyzer import VoiceEncoder
+                data = np.load(profile_path)
+                self._speaker_profile = data["embedding"]
+                self._speaker_enc = VoiceEncoder(device="cpu")
+                self._speaker_enc.embed_utterance(np.zeros(Config.SAMPLE_RATE, dtype=np.float32))  # warm-up: first embed pays 2-3s torch init
+                logger.info("🔒 Voice lock active: only the enrolled voice will be obeyed")
+            except Exception as e:
+                logger.warning(f"Voice lock unavailable ({e}) — allowing everyone")
+                return True
+        try:
+            wav = self._prepare_audio(audio_bytes)
+            emb = self._speaker_enc.embed_utterance(wav)
+            emb /= max(float(np.linalg.norm(emb)), 1e-9)
+            sim = float(emb @ self._speaker_profile)
+            if sim >= Config.VOICE_MATCH_THRESHOLD:
+                return True
+            logger.info(f"🚫 Stranger voice ignored (similarity {sim:.2f} < {Config.VOICE_MATCH_THRESHOLD})")
+            return False
+        except Exception as e:
+            logger.warning(f"Voice fingerprint failed ({e}) — allowing command")
+            return True
+
     def _transcribe_google(self, audio_bytes: bytes) -> str:
         """Primary high-accuracy STT using Google Speech Recognition (en-IN / Global English).
         Understands accents, YouTube creator names, and Facebook names with near-100% accuracy.
@@ -1625,10 +1738,20 @@ class VoiceEngine:
             norm_bytes = arr.astype(np.int16).tobytes()
             pad = np.zeros(int(0.25 * Config.SAMPLE_RATE), dtype=np.int16).tobytes()
             audio_data = sr.AudioData(pad + norm_bytes + pad, Config.SAMPLE_RATE, 2)
-            txt = self._sr_recognizer.recognize_google(audio_data, language=Config.STT_LANGUAGE)
-            return (txt or "").strip()
         except Exception:
             return ""
+        # Retry once: the free Google endpoint flakes transiently (rate-limit/network),
+        # and a silent failure here dumps the user into the weaker Whisper fallback.
+        last_err = None
+        for attempt in range(2):
+            try:
+                txt = self._sr_recognizer.recognize_google(audio_data, language=Config.STT_LANGUAGE)
+                return (txt or "").strip()
+            except Exception as e:
+                last_err = e
+                time.sleep(0.4)
+        logger.warning(f"Google STT failed after retry: {last_err}")
+        return ""
 
     def transcribe(self, audio_bytes: bytes) -> str:
         try:
@@ -1637,37 +1760,38 @@ class VoiceEngine:
             if dur < 0.25:
                 return ""
 
-            # 1. Try Hybrid Primary STT (Google Speech Recognition en-IN)
-            raw = self._transcribe_google(audio_bytes)
-            engine = "Google"
+            # 1. Local Offline Whisper primary (accent-tolerant, no network needed)
+            raw = ""
+            engine = "Whisper"
+            audio_np = self._prepare_audio(audio_bytes)
+            segments, info = self.whisper.transcribe(
+                audio_np,
+                task="transcribe",
+                language=None if Config.STT_MODEL.endswith(".en") else "en",
+                beam_size=5,
+                best_of=5,
+                temperature=[0.0, 0.2, 0.4],
+                vad_filter=False,
+                condition_on_previous_text=False,
+                without_timestamps=True,
+                no_speech_threshold=0.6,
+                log_prob_threshold=-1.0,
+                compression_ratio_threshold=2.4,
+                initial_prompt=self._STT_PROMPT,
+            )
+            kept = []
+            for s in segments:
+                if s.no_speech_prob > 0.6 and s.avg_logprob < -0.7:
+                    continue
+                if s.avg_logprob < -1.25 or s.compression_ratio > 2.6:
+                    continue
+                kept.append(s.text)
+            raw = " ".join(kept).strip()
 
-            # 2. Fallback to Local Offline Whisper if offline or empty
+            # 2. Fallback to Google STT if Whisper heard nothing
             if not raw:
-                engine = "Whisper"
-                audio_np = self._prepare_audio(audio_bytes)
-                segments, info = self.whisper.transcribe(
-                    audio_np,
-                    task="transcribe",
-                    language="en",
-                    beam_size=5,
-                    best_of=5,
-                    temperature=[0.0, 0.2, 0.4],
-                    vad_filter=False,
-                    condition_on_previous_text=False,
-                    without_timestamps=True,
-                    no_speech_threshold=0.6,
-                    log_prob_threshold=-1.0,
-                    compression_ratio_threshold=2.4,
-                    initial_prompt=self._STT_PROMPT,
-                )
-                kept = []
-                for s in segments:
-                    if s.no_speech_prob > 0.6 and s.avg_logprob < -0.7:
-                        continue
-                    if s.avg_logprob < -1.25 or s.compression_ratio > 2.6:
-                        continue
-                    kept.append(s.text)
-                raw = " ".join(kept).strip()
+                engine = "Google"
+                raw = self._transcribe_google(audio_bytes)
 
             text = raw.lower()
             if text:
@@ -1714,8 +1838,10 @@ class VoiceEngine:
             (r'\b(?:telecom|intel\s*gam|tele\s*gram|teli\s*gram|\btg\b)\b', 'telegram'),
             (r'\b(?:google\s+meat|g\s+meet)\b', 'google meet'),
             (r'\b(?:cudiscoard|cudiscord|cutdiscoard|cutdiscord|codiscoard|codiscord)\b', 'cut discord'),
-            (r'\b(?:cu|cut|kat|card|cart|caught|cod)\s*(?:the\s+)?(?:discoard|discord|dis\s*cord)\s*(?:call|calls|voice)?\b', 'cut discord call'),
-            (r'\b(?:leave|exit|disconnect)\s+(?:the\s+)?(?:discoard|discord)\s+(?:voice|channel|chat|call)?\b', 'leave discord voice'),
+            (r'\bvoice\s*boys\b|\bvois\s*boys\b|\bvoid\s*boys\b', 'voice'),
+            (r'\b(?:cu|cut|kat|card|cart|caught|cod)\s*(?:the\s+)?(?:discoard|discord|dis\s*cord|spot|sport)\s*(?:call|calls|voice|boys)?\b', 'cut discord call'),
+            (r'\b(?:leave|live|leaf|exit|disconnect)\s+(?:the\s+)?(?:discoard|discord|spot|sport)\s+(?:voice|channel|chat|call|boys)?\b', 'leave discord voice'),
+            (r'\b(?:join|connect\s+to|enter)\s+(?:the\s+)?(?:discoard|discord|spot|sport)\s+(?:voice|channel|chat|call|boys)\b', 'join discord voice'),
             (r'\b(?:dis\s*coard|dis\s*cord|this\s*cord|disc\s*cord|this\s*card|the\s*cord|discoard)\b', 'discord'),
             (r'\b(?:join\s+(?:vois|boys|boy|void|voic))\b', 'join voice'),
             (r'\b(?:(?:leave|live|leaf)\s+(?:vois|voice|boys|void))\b', 'leave voice'),
@@ -1908,6 +2034,7 @@ class UtteranceSegmenter:
 
     def __init__(self, vad: Optional["StreamingVAD"] = None):
         self.vad = vad
+        self._vad_fail_n = 0
         fs = Config.CHUNK_SIZE / Config.SAMPLE_RATE
         self.pre_roll_n   = max(4, int(Config.PRE_ROLL_SECONDS / fs))
         self.end_silence_n = max(8, int(Config.END_SILENCE_SECONDS / fs))
@@ -1931,8 +2058,23 @@ class UtteranceSegmenter:
     def _is_speech(self, data: bytes) -> bool:
         arr = np.frombuffer(data, dtype=np.int16)
         if self.vad:
-            p = self.vad(arr.astype(np.float32) / 32768.0)
-            return p >= (Config.VAD_END_PROB if self.recording else Config.VAD_START_PROB)
+            try:
+                p = self.vad(arr.astype(np.float32) / 32768.0)
+                self._vad_fail_n = 0
+                return p >= (Config.VAD_END_PROB if self.recording else Config.VAD_START_PROB)
+            except Exception as e:
+                # A corrupted ONNX state used to crash the whole mic loop (retry every 2s
+                # with the mic dead). Reset the VAD state; after 5 straight failures
+                # degrade to energy detection so the mic NEVER goes deaf.
+                self._vad_fail_n += 1
+                logger.warning(f"Silero VAD error ({self._vad_fail_n}x): {e}")
+                try:
+                    self.vad.reset()
+                except Exception:
+                    pass
+                if self._vad_fail_n >= 5:
+                    logger.warning("⚠️ Silero VAD disabled for this session — using energy detection")
+                    self.vad = None
         level = float(np.abs(arr).mean())
         thresh = max(float(Config.SILENCE_THRESHOLD) * 0.6, self.noise_floor * Config.NOISE_MARGIN)
         speech = level > thresh
@@ -2785,6 +2927,342 @@ class SystemControl:
     # Backwards compatibility alias
     close_app = quit_app
 
+    @staticmethod
+    def toggle_dark_mode(enable: Optional[bool] = None) -> Tuple[bool, str]:
+        """Toggle macOS Dark Mode on or off, or set explicitly."""
+        try:
+            if enable is None:
+                script = '''
+                tell application "System Events"
+                    tell appearance preferences
+                        set dark mode to not dark mode
+                        return dark mode
+                    end tell
+                end tell
+                '''
+            elif enable:
+                script = '''
+                tell application "System Events"
+                    tell appearance preferences
+                        set dark mode to true
+                        return dark mode
+                    end tell
+                end tell
+                '''
+            else:
+                script = '''
+                tell application "System Events"
+                    tell appearance preferences
+                        set dark mode to false
+                        return dark mode
+                    end tell
+                end tell
+                '''
+            res = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=3)
+            if res.returncode == 0:
+                is_dark = "true" in res.stdout.lower()
+                mode_str = "Dark Mode" if is_dark else "Light Mode"
+                return True, f"Switched macOS appearance to {mode_str}, Boss."
+        except Exception as e:
+            logger.error(f"Dark mode toggle error: {e}")
+        return False, "Could not adjust appearance settings, Boss."
+
+    @staticmethod
+    def clean_workspace() -> Tuple[bool, str]:
+        """Clean and declutter screen by hiding all other inactive applications."""
+        try:
+            script = 'tell application "System Events" to keystroke "h" using {command down, option down}'
+            subprocess.run(["osascript", "-e", script], check=False, timeout=2)
+            return True, "Decluttered your workspace and hid background apps, Boss."
+        except Exception as e:
+            logger.error(f"Clean workspace error: {e}")
+            return False, "Could not clean workspace, Boss."
+
+    @staticmethod
+    def snap_window(side: str = "left") -> Tuple[bool, str]:
+        """Snap frontmost window to left half, right half, or maximize."""
+        try:
+            side_norm = side.lower().strip()
+            script = '''
+            tell application "Finder"
+                set screenBounds to bounds of window of desktop
+                set sWidth to item 3 of screenBounds
+                set sHeight to item 4 of screenBounds
+            end tell
+            tell application "System Events"
+                set frontApp to first application process whose frontmost is true
+                tell frontApp
+                    if exists window 1 then
+                        return sWidth & "," & sHeight
+                    end if
+                end tell
+            end tell
+            '''
+            res = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=3)
+            out = res.stdout.strip()
+            if "," in out:
+                parts = [int(p.strip()) for p in out.split(",") if p.strip().isdigit()]
+                sw, sh = (parts[0], parts[1]) if len(parts) >= 2 else (1440, 900)
+            else:
+                sw, sh = 1440, 900
+
+            avail_h = max(300, sh - 55)
+            avail_y = 30
+
+            if "left" in side_norm:
+                pos = f"{{0, {avail_y}}}"
+                size = f"{{{sw // 2}, {avail_h}}}"
+                label = "left half"
+            elif "right" in side_norm:
+                pos = f"{{{sw // 2}, {avail_y}}}"
+                size = f"{{{sw // 2}, {avail_h}}}"
+                label = "right half"
+            else:
+                pos = f"{{0, {avail_y}}}"
+                size = f"{{{sw}, {avail_h}}}"
+                label = "full screen"
+
+            snap_script = f'''
+            tell application "System Events"
+                set frontApp to first application process whose frontmost is true
+                tell frontApp
+                    if exists window 1 then
+                        set position of window 1 to {pos}
+                        set size of window 1 to {size}
+                    end if
+                end tell
+            end tell
+            '''
+            subprocess.run(["osascript", "-e", snap_script], check=False, timeout=3)
+            return True, f"Snapped window to {label}, Boss."
+        except Exception as e:
+            logger.error(f"Snap window error: {e}")
+            return False, "Could not reposition active window, Boss."
+
+    @staticmethod
+    def get_system_health() -> str:
+        """Instant offline macOS performance diagnostics (<50ms)."""
+        metrics = []
+        try:
+            load1, _, _ = os.getloadavg()
+            cpu_cnt = os.cpu_count() or 4
+            pct = min(100, int((load1 / cpu_cnt) * 100))
+            metrics.append(f"CPU load is {pct}%")
+        except Exception:
+            pass
+
+        try:
+            r = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=2)
+            free_p = 0
+            spec_p = 0
+            page_size = 4096
+            for line in r.stdout.splitlines():
+                if "page size of" in line:
+                    m = re.search(r'(\d+)', line)
+                    if m:
+                        page_size = int(m.group(1))
+                elif "Pages free:" in line:
+                    free_p = int(re.search(r'(\d+)', line).group(1))
+                elif "Pages speculative:" in line:
+                    spec_p = int(re.search(r'(\d+)', line).group(1))
+            free_gb = ((free_p + spec_p) * page_size) / (1024 ** 3)
+            metrics.append(f"{free_gb:.1f} GB RAM available")
+        except Exception:
+            pass
+
+        try:
+            r = subprocess.run(["df", "-h", "/"], capture_output=True, text=True, timeout=2)
+            lines = r.stdout.strip().splitlines()
+            if len(lines) >= 2:
+                parts = lines[1].split()
+                metrics.append(f"{parts[3]} disk space free")
+        except Exception:
+            pass
+
+        try:
+            r = subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True, timeout=2)
+            m = re.search(r'(\d+%)', r.stdout)
+            if m:
+                chg = "charging" if "charging" in r.stdout.lower() else "on battery"
+                metrics.append(f"battery at {m.group(1)} ({chg})")
+        except Exception:
+            pass
+
+        if metrics:
+            return "System Health Diagnostics: " + ", ".join(metrics) + ". All systems running smoothly, Boss."
+        return "All primary systems are running normally, Boss."
+
+    @staticmethod
+    def get_network_info() -> str:
+        """Fetch local IP address, Wi-Fi SSID and connectivity status."""
+        parts = []
+        try:
+            r_ip = subprocess.run(["ipconfig", "getifaddr", "en0"], capture_output=True, text=True, timeout=2)
+            ip = r_ip.stdout.strip()
+            if ip:
+                parts.append(f"local IP {ip}")
+            r_wifi = subprocess.run(["networksetup", "-getairportnetwork", "en0"], capture_output=True, text=True, timeout=2)
+            if "Current Wi-Fi Network:" in r_wifi.stdout:
+                ssid = r_wifi.stdout.split(":")[-1].strip()
+                parts.append(f"Wi-Fi '{ssid}'")
+            ping = subprocess.run(["ping", "-c", "1", "-W", "1000", "8.8.8.8"], capture_output=True, timeout=2)
+            online = (ping.returncode == 0)
+            parts.append("online" if online else "offline")
+            return "Network Diagnostics: " + ", ".join(parts) + ", Boss."
+        except Exception as e:
+            return f"Could not complete network diagnostics: {e}, Boss."
+
+    @staticmethod
+    def clear_clipboard() -> str:
+        """Clear macOS clipboard content for privacy."""
+        try:
+            subprocess.run(["pbcopy"], input="", text=True, check=True, timeout=2)
+            return "Clipboard cleared, Boss."
+        except Exception:
+            return "Could not clear clipboard, Boss."
+
+    @staticmethod
+    def convert_units(query: str) -> str:
+        """Instant offline unit and currency converter."""
+        q = query.lower()
+        # Temperature
+        m_temp = re.search(r'(-?\d+(?:\.\d+)?)\s*(?:degrees?\s*)?(celsius|fahrenheit|c|f)\s+(?:to|in)\s*(?:degrees?\s*)?(celsius|fahrenheit|c|f)', q)
+        if m_temp:
+            val = float(m_temp.group(1))
+            from_u = m_temp.group(2)
+            to_u = m_temp.group(3)
+            if from_u.startswith('c') and to_u.startswith('f'):
+                res = (val * 9 / 5) + 32
+                return f"{val:g}° Celsius is {res:.1f}° Fahrenheit, Boss."
+            elif from_u.startswith('f') and to_u.startswith('c'):
+                res = (val - 32) * 5 / 9
+                return f"{val:g}° Fahrenheit is {res:.1f}° Celsius, Boss."
+
+        # Distance / Length
+        m_dist = re.search(r'(\d+(?:\.\d+)?)\s*(km|kilometers?|miles?|mi|meters?|m|feet|ft|inches?|in|cm|centimeters?)\s+(?:to|in)\s*(km|kilometers?|miles?|mi|meters?|m|feet|ft|inches?|in|cm|centimeters?)', q)
+        if m_dist:
+            val = float(m_dist.group(1))
+            u1, u2 = m_dist.group(2), m_dist.group(3)
+            def norm_u(u):
+                if u in ('km', 'kilometer', 'kilometers'): return 'km'
+                if u in ('mi', 'mile', 'miles'): return 'mile'
+                if u in ('m', 'meter', 'meters'): return 'm'
+                if u in ('ft', 'foot', 'feet'): return 'ft'
+                if u in ('cm', 'centimeter', 'centimeters'): return 'cm'
+                if u in ('in', 'inch', 'inches'): return 'inch'
+                return u
+            n1, n2 = norm_u(u1), norm_u(u2)
+            to_m = {'km': 1000.0, 'mile': 1609.344, 'm': 1.0, 'ft': 0.3048, 'cm': 0.01, 'inch': 0.0254}
+            if n1 in to_m and n2 in to_m:
+                val_m = val * to_m[n1]
+                res = val_m / to_m[n2]
+                return f"{val:g} {u1} is approximately {res:.2f} {u2}, Boss."
+
+        # Weight
+        m_wt = re.search(r'(\d+(?:\.\d+)?)\s*(kg|kilos?|kilograms?|lbs?|pounds?)\s+(?:to|in)\s*(kg|kilos?|kilograms?|lbs?|pounds?)', q)
+        if m_wt:
+            val = float(m_wt.group(1))
+            u1, u2 = m_wt.group(2), m_wt.group(3)
+            if 'k' in u1 and 'k' not in u2:
+                res = val * 2.20462
+                return f"{val:g} kg is approximately {res:.2f} pounds, Boss."
+            elif 'k' not in u1 and 'k' in u2:
+                res = val / 2.20462
+                return f"{val:g} pounds is approximately {res:.2f} kg, Boss."
+
+        # Currency
+        m_curr = re.search(r'(\d+(?:\.\d+)?)\s*(usd|dollars?|inr|rupees?|eur|euros?|gbp|pounds?|bdt|taka)\s+(?:to|in)\s*(usd|dollars?|inr|rupees?|eur|euros?|gbp|pounds?|bdt|taka)', q)
+        if m_curr:
+            val = float(m_curr.group(1))
+            c1, c2 = m_curr.group(2), m_curr.group(3)
+            def norm_c(c):
+                if c in ('usd', 'dollar', 'dollars'): return 'USD'
+                if c in ('inr', 'rupee', 'rupees'): return 'INR'
+                if c in ('eur', 'euro', 'euros'): return 'EUR'
+                if c in ('gbp', 'pound', 'pounds'): return 'GBP'
+                if c in ('bdt', 'taka'): return 'BDT'
+                return c.upper()
+            cur1, cur2 = norm_c(c1), norm_c(c2)
+            usd_rates = {'USD': 1.0, 'EUR': 0.92, 'GBP': 0.79, 'INR': 86.5, 'BDT': 121.0}
+            if cur1 in usd_rates and cur2 in usd_rates:
+                val_in_usd = val / usd_rates[cur1]
+                res = val_in_usd * usd_rates[cur2]
+                return f"{val:g} {cur1} is approximately {res:.2f} {cur2}, Boss."
+
+        return "Please specify a conversion, like '100 USD to INR' or '25 celsius to fahrenheit', Boss."
+
+
+# ══════════════════════════════════════════════════════════════
+#              PERSONAL MEMORY & PROFILE
+# ══════════════════════════════════════════════════════════════
+
+class PersonalMemory:
+    """Persistent long-term memory for Boss profile, personal preferences, and custom facts."""
+    FILE_PATH = "memory/profile.json"
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._data = {"name": "", "facts": [], "preferences": {}}
+        self._load()
+
+    def _load(self):
+        try:
+            os.makedirs("memory", exist_ok=True)
+            if os.path.exists(self.FILE_PATH):
+                with open(self.FILE_PATH, "r", encoding="utf-8") as f:
+                    self._data = json.load(f)
+        except Exception as e:
+            logger.warning(f"Failed to load memory profile: {e}")
+
+    def _save(self):
+        try:
+            with open(self.FILE_PATH, "w", encoding="utf-8") as f:
+                json.dump(self._data, f, indent=2)
+        except Exception as e:
+            logger.error(f"Failed to save memory profile: {e}")
+
+    def set_name(self, name: str) -> str:
+        clean_name = name.strip().title()
+        with self._lock:
+            self._data["name"] = clean_name
+            self._save()
+        return f"Understood, I will call you {clean_name} from now on."
+
+    def get_name(self) -> str:
+        with self._lock:
+            return self._data.get("name", "")
+
+    def remember_fact(self, fact: str) -> str:
+        clean = fact.strip()
+        if not clean:
+            return "What would you like me to remember, Boss?"
+        with self._lock:
+            facts = self._data.setdefault("facts", [])
+            if clean not in facts:
+                facts.append(clean)
+                self._save()
+        return f"I have committed that to memory, Boss: '{clean}'."
+
+    def recall_facts(self) -> str:
+        with self._lock:
+            name = self._data.get("name")
+            facts = self._data.get("facts", [])
+        parts = []
+        if name:
+            parts.append(f"Your name is {name}.")
+        if facts:
+            summary = "; ".join(facts[-5:])
+            parts.append(f"I remember the following: {summary}.")
+        if parts:
+            return " ".join(parts)
+        return "I don't have any saved memories about you yet, Boss. You can tell me 'my name is...' or 'remember that...'."
+
+    def clear(self) -> str:
+        with self._lock:
+            self._data = {"name": "", "facts": [], "preferences": {}}
+            self._save()
+        return "All personal memories have been cleared, Boss."
+
 
 # ══════════════════════════════════════════════════════════════
 #              HUMAN DAILY TOOLS (Notes, Todos, Timers)
@@ -2812,6 +3290,7 @@ class HumanDailyTools:
 
     def __init__(self, voice_engine=None):
         self.voice = voice_engine
+        self.memory = PersonalMemory()
         self._active_timers: Dict[int, threading.Timer] = {}
         self._timer_counter = 0
         self._lock = threading.Lock()
@@ -2955,6 +3434,90 @@ class HumanDailyTools:
     @classmethod
     def get_quote(cls) -> str:
         return random.choice(cls._QUOTES)
+
+    def get_morning_briefing(self, sys_ctrl=None) -> str:
+        """Comprehensive executive morning & daily briefing."""
+        now = datetime.now()
+        greeting = "Good morning" if now.hour < 12 else ("Good afternoon" if now.hour < 17 else "Good evening")
+        user_name = self.memory.get_name()
+        salutation = f"{greeting}, {user_name}!" if user_name else f"{greeting}, Boss!"
+
+        time_str = now.strftime("%I:%M %p, %A, %B %d")
+        parts = [f"{salutation} It is currently {time_str}."]
+
+        # Daily tasks & notes
+        data = self._load_data()
+        todos = data.get("todos", [])
+        notes = data.get("notes", [])
+        if todos:
+            parts.append(f"You have {len(todos)} pending to-do item{'s' if len(todos) != 1 else ''}. The top task is: {todos[0]}.")
+        else:
+            parts.append("Your to-do list is clean for today.")
+
+        if notes:
+            parts.append(f"You have {len(notes)} saved note{'s' if len(notes) != 1 else ''}.")
+
+        # Battery & System if available
+        if sys_ctrl:
+            try:
+                bat = sys_ctrl.get_battery()
+                if bat and "Could not" not in bat:
+                    parts.append(bat)
+            except Exception:
+                pass
+
+        # Motivational closing
+        parts.append(f"Quote of the day: {random.choice(self._QUOTES)}")
+        return " ".join(parts)
+
+    def start_pomodoro(self) -> str:
+        """Initiate a 25-minute Pomodoro focus sprint with automatic notification."""
+        total_secs = 25 * 60
+        def _on_finish():
+            msg = "Pomodoro sprint completed, Boss! Outstanding focus. Step away and take a 5-minute break."
+            logger.info(f"🍅 POMODORO FINISHED: {msg}")
+            if self.voice:
+                self.voice.speak(msg)
+            try:
+                subprocess.run(["osascript", "-e", f'display notification "{msg}" with title "Pomodoro Focus" sound name "Hero"'], check=False)
+            except Exception:
+                pass
+
+        t = threading.Timer(total_secs, _on_finish)
+        t.daemon = True
+        with self._lock:
+            self._timer_counter += 1
+            self._active_timers[self._timer_counter] = t
+            t.start()
+
+        return "Starting a 25-minute Pomodoro focus session. Let's achieve great work, Boss."
+
+    def save_clipboard_to_notes(self) -> str:
+        """Read clipboard and append directly to persistent notes."""
+        try:
+            r = subprocess.run(["pbpaste"], capture_output=True, text=True, timeout=2)
+            clip = r.stdout.strip()
+            if not clip:
+                return "The clipboard is currently empty, Boss."
+            return self.add_note(clip)
+        except Exception as e:
+            return f"Could not read clipboard: {e}, Boss."
+
+    def append_desktop_memo(self, text: str) -> str:
+        """Append quick note or memo to ~/Desktop/Jarvis_Scratchpad.txt."""
+        clean = text.strip()
+        if not clean:
+            return "What would you like me to add to your scratchpad, Boss?"
+        try:
+            desk_file = os.path.expanduser("~/Desktop/Jarvis_Scratchpad.txt")
+            ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            entry = f"[{ts}] {clean}\n"
+            with open(desk_file, "a", encoding="utf-8") as f:
+                f.write(entry)
+            return f"Memo appended to Desktop Scratchpad, Boss: '{clean}'."
+        except Exception as e:
+            logger.error(f"Scratchpad error: {e}")
+            return "Could not write to Desktop Scratchpad, Boss."
 
 
 # ══════════════════════════════════════════════════════════════
@@ -3303,7 +3866,40 @@ class CommandProcessor:
             self._handle_cancel_task(intent)
         elif a == "list_tasks":
             self._handle_list_tasks()
-        # ── Daily human tools ────────────────────────────────
+        # ── Personal Assistant Suite & Daily Tools ───────────
+        elif a == "morning_briefing":
+            self.voice.speak(self.daily.get_morning_briefing(sys_ctrl=self.sys))
+        elif a == "system_health":
+            self.voice.speak(self.sys.get_system_health())
+        elif a == "dark_mode":
+            _, msg = self.sys.toggle_dark_mode(enable=intent.target_bool)
+            self.voice.speak(msg)
+        elif a == "clean_workspace":
+            _, msg = self.sys.clean_workspace()
+            self.voice.speak(msg)
+        elif a == "snap_window":
+            _, msg = self.sys.snap_window(intent.query or "left")
+            self.voice.speak(msg)
+        elif a == "pomodoro":
+            self.voice.speak(self.daily.start_pomodoro())
+        elif a == "network_diagnostics":
+            self.voice.speak(self.sys.get_network_info())
+        elif a == "save_clipboard_note":
+            self.voice.speak(self.daily.save_clipboard_to_notes())
+        elif a == "clear_clipboard":
+            self.voice.speak(self.sys.clear_clipboard())
+        elif a == "desktop_memo":
+            self.voice.speak(self.daily.append_desktop_memo(intent.query or raw))
+        elif a == "convert_units":
+            self.voice.speak(self.sys.convert_units(intent.query or raw))
+        elif a == "set_user_name":
+            self.voice.speak(self.daily.memory.set_name(intent.query))
+        elif a == "remember_fact":
+            self.voice.speak(self.daily.memory.remember_fact(intent.query))
+        elif a == "recall_memory":
+            self.voice.speak(self.daily.memory.recall_facts())
+        elif a == "clear_memory":
+            self.voice.speak(self.daily.memory.clear())
         elif a == "weather":
             self.voice.speak(self.sys.get_weather(intent.query))
         elif a == "disk_space":
@@ -4299,6 +4895,11 @@ class Jarvis:
                 text = self.voice.transcribe(audio)
 
                 if not text:
+                    self.gui.set_status("LISTENING" if self.active_mode else "IDLE")
+                    continue
+
+                # ── Voice lock: drop commands not spoken by the enrolled voice ──
+                if not self.voice.is_boss(audio):
                     self.gui.set_status("LISTENING" if self.active_mode else "IDLE")
                     continue
 
