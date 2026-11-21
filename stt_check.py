@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""Self-check for voice-engine STT routing. Run: ./bin/python3 stt_check.py"""
+
+import numpy as np
+import jarvis
+
+
+class FakeWhisper:
+    def __init__(self, text=""):
+        self.text = text
+        self.calls = 0
+
+    def transcribe(self, *a, **k):
+        self.calls += 1
+        segs = []
+        if self.text:
+            seg = type("S", (), {"text": self.text, "no_speech_prob": 0.0,
+                                 "avg_logprob": -0.1, "compression_ratio": 1.0})()
+            segs = [seg]
+        return iter(segs), None
+
+
+def make_engine(google):
+    v = object.__new__(jarvis.VoiceEngine)
+    v._sr_recognizer = object()
+    v._google_retry_after = 0.0
+    v.whisper = FakeWhisper("open chrome")
+    v._transcribe_google = google
+    return v
+
+
+audio = np.zeros(16000, dtype=np.int16).tobytes()
+
+# Google succeeds → Whisper never runs
+calls = []
+v = make_engine(lambda b: (calls.append(1), "jarvis open youtube")[1])
+assert v.transcribe(audio) == "jarvis open youtube"
+assert len(calls) == 1 and v.whisper.calls == 0
+
+# Google fails → Whisper fallback + 60s cooldown skips Google next time
+calls = []
+v = make_engine(lambda b: (calls.append(1), "")[1])
+assert v.transcribe(audio) == "open chrome"
+assert len(calls) == 1 and v.whisper.calls == 1
+v.transcribe(audio)
+assert len(calls) == 1 and v.whisper.calls == 2
+
+print("voice checks passed")

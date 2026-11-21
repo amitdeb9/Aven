@@ -3,6 +3,7 @@
 Run:  bin/python enroll_voice.py
 Reads the printed lines aloud, saves voice_profile.npz used by jarvis.py
 to ignore everyone except you."""
+import os
 import sys
 import time
 
@@ -16,7 +17,7 @@ except ImportError:
 SAMPLE_RATE = 16000
 RECORD_SECONDS = 6
 ROUNDS = 3
-PROFILE_PATH = "voice_profile.npz"
+PROFILE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "voice_profile.npz")
 
 LINES = [
     "Jarvis, open VS Code and search YouTube for my playlist.",

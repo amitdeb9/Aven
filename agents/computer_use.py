@@ -15,6 +15,7 @@ OpenClaw-style "See → Think → Act → Repeat" loop:
 """
 
 import json
+import os
 import time
 import base64
 import logging

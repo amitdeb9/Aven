@@ -1,0 +1,22 @@
+{
+  "name": "Amit",
+  "age": "",
+  "city": "",
+  "country": "",
+  "job": "",
+  "company": "",
+  "education": "",
+  "languages": [],
+  "interests": [],
+  "favorites": {
+    "food": "",
+    "music": "",
+    "movie": "",
+    "color": ""
+  },
+  "people": {},
+  "projects": [],
+  "goals": [],
+  "facts": [],
+  "preferences": {}
+}

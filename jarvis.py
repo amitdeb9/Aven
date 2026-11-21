@@ -20,6 +20,7 @@ import queue
 import re
 import random
 import urllib.parse
+import urllib.request
 import tempfile
 from datetime import datetime
 from collections import deque
@@ -194,12 +195,17 @@ class Config:
     VISION_MODEL  = "gemini-1.5-flash"       # screen reading (supports vision)
 
     # Voice
-    VOICE_NAME = os.getenv("VOICE_NAME", "Alex")
-    VOICE_RATE = int(os.getenv("VOICE_SPEED", "190"))
+    TTS_ENGINE = os.getenv("TTS_ENGINE", "edge-tts").lower().strip()  # edge-tts (neural) | say (macOS)
+    VOICE_NAME = os.getenv("VOICE_NAME", "en-IN-PrabhatNeural")       # edge-tts voice
+    TTS_RATE   = os.getenv("TTS_RATE", "+0%")                          # edge-tts rate, e.g. +10%
+    TTS_FALLBACK_VOICE = os.getenv("TTS_FALLBACK_VOICE", "Daniel")     # macOS say voice used offline
+    VOICE_RATE = int(os.getenv("VOICE_SPEED", "190"))                  # macOS say words-per-minute
     STT_MODEL  = os.getenv("STT_MODEL", "small.en")  # .en model: noticeably better on accented English (offline fallback)
     STT_LANGUAGE = os.getenv("STT_LANGUAGE", "en-IN")  # en-IN handles South Asian + Global English accents & names
     VOICE_LOCK = os.getenv("VOICE_LOCK", "0") == "1"   # 1 = obey only the enrolled voice (voice_profile.npz)
     VOICE_MATCH_THRESHOLD = float(os.getenv("VOICE_MATCH_THRESHOLD", "0.70"))
+    NEWS_BRIEFING_TIME = os.getenv("NEWS_BRIEFING_TIME", "09:00")  # daily auto-briefing time, HH:MM
+    NEWS_TOPICS = os.getenv("NEWS_TOPICS", "")  # comma-separated topics for the daily briefing, e.g. "technology,cricket"
 
     # Audio
     SAMPLE_RATE    = 16000
@@ -759,8 +765,8 @@ class IntentParser:
             return Intent(action="morning_briefing", raw=text)
         if re.search(r'\b(?:system\s+(?:health|status|diagnostics|performance|metrics)|mac\s+(?:health|status)|pc\s+status|health\s+check)\b', t_clean):
             return Intent(action="system_health", raw=text)
-        if re.search(r'\b(?:dark\s+mode|light\s+mode|toggle\s+dark\s+mode|switch\s+to\s+dark\s+mode|switch\s+to\s+light\s+mode|appearance)\b', t_clean):
-            target = True if "dark" in t_clean and "light" not in t_clean else (False if "light" in t_clean and "dark" not in t_clean else None)
+        if re.search(r'\b(?:dark\s+mode|light\s+mode|night\s+mode|day\s+mode|toggle\s+dark\s+mode|switch\s+to\s+(?:dark|light|night|day)\s+mode|appearance|(?:go|make\s+it)\s+(?:dark|light))\b', t_clean):
+            target = True if re.search(r'\b(?:dark|night)\b', t_clean) and not re.search(r'\b(?:light|day)\b', t_clean) else (False if re.search(r'\b(?:light|day)\b', t_clean) and not re.search(r'\b(?:dark|night)\b', t_clean) else None)
             return Intent(action="dark_mode", target_bool=target, raw=text)
         if re.search(r'\b(?:clean\s+workspace|declutter|hide\s+(?:other\s+|background\s+)?apps|clear\s+screen\s+clutter)\b', t_clean):
             return Intent(action="clean_workspace", raw=text)
@@ -781,6 +787,8 @@ class IntentParser:
             return Intent(action="clear_clipboard", raw=text)
 
         # Personal Name & Long-Term Memory
+        if re.search(r'^(?:open|show|edit)\s+(?:my\s+)?(?:profile|myself(?:\s*\.?\s*json)?)$', t_clean):
+            return Intent(action="open_profile", raw=text)
         name_m = re.search(r'^(?:my\s+name\s+is|call\s+me)\s+([a-zA-Z\s]+)$', t_clean)
         if name_m and not any(w in t_clean for w in ("tired", "busy", "here", "ready", "going", "fine", "ok", "good")):
             return Intent(action="set_user_name", query=name_m.group(1).strip(), raw=text)
@@ -789,7 +797,7 @@ class IntentParser:
         rem_m = re.search(r'^(?:remember\s+(?:that\s+)?|dont\s+forget\s+(?:that\s+)?)(.+)', t_clean)
         if rem_m:
             return Intent(action="remember_fact", query=rem_m.group(1).strip(), raw=text)
-        if re.search(r'\b(?:clear|forget|erase|delete)\s+(?:all\s+)?(?:my\s+)?(?:memory|profile|facts\s+about\s+me)\b', t_clean):
+        if re.search(r'\b(?:clear|forget|erase|delete)\s+(?:all\s+)?(?:my\s+)?(?:memory|profile|facts\s+about\s+me)\b|\bforget\s+everything\b', t_clean):
             return Intent(action="clear_memory", raw=text)
 
         memo_m = re.search(r'^(?:memo|scratchpad|desktop\s+memo|quick\s+memo)\s+(.*)', t_clean)
@@ -819,6 +827,10 @@ class IntentParser:
                  re.search(r'^(?:add\s+(?:a\s+)?(?:to\s*do|todo|task)|new\s+(?:to\s*do|todo|task))\s*(.*)', t_clean)
         if todo_m:
             return Intent(action="add_todo", query=todo_m.group(1).strip(), raw=text)
+        # News: "latest news", "tell me about latest news", "news about cricket"
+        news_m = re.search(r'\b(?:news|headlines)\b(?:\s+(?:about|on|for|of)\s+([^,]+))?', t_clean)
+        if news_m and not any(w in t_clean for w in ("search", "google", "browser", "youtube", "facebook", "open")):
+            return Intent(action="news", query=(news_m.group(1) or "").strip(), raw=text)
         weather_m = re.search(r'\b(?:weather|temperature|forecast)\b(?:.*?\b(?:in|at|for)\s+([a-z ]+))?', t_clean)
         if weather_m and not any(w in t_clean for w in ("search", "google", "browser", "youtube", "facebook", "open")):
             return Intent(action="weather", query=(weather_m.group(1) or "").replace("today", "").replace("now", "").strip(), raw=text)
@@ -877,6 +889,15 @@ class IntentParser:
                 return Intent(action="quit", raw=text)
             if target in ("", "window", "this", "this window", "current window", "tab", "this tab", "app",
                           "the window", "the tab", "the app", "it", "this app", "current tab", "that", "that window"):
+                return Intent(action="close_window", app_name="", query=target, raw=text)
+            return Intent(action="close_window", app_name=target, query=target, raw=text)
+
+        # ── Shut Window (not "shut up" — that's mute) ────────
+        shut_match = re.search(r'^shut\s+(?!up\b)(?:the\s+)?(.+)', t_clean)
+        if shut_match:
+            target = shut_match.group(1).strip()
+            if target in ("window", "this window", "current window", "tab", "this tab", "app",
+                          "the app", "it", "this app", "that", "that window", "this"):
                 return Intent(action="close_window", app_name="", query=target, raw=text)
             return Intent(action="close_window", app_name=target, query=target, raw=text)
 
@@ -1073,7 +1094,10 @@ class IntentParser:
             return Intent(action="open_app", app_name="Google Chrome", query="Google Chrome", raw=text)
 
         # ── 1. App & URL Opening ─────────────────────────────
-        open_match = re.search(r'^(?:open|launch|start|go\s+to|visit|bring\s+up)\s+(.+)', t_clean)
+        # Deictic app reference ("open this app", "open it") — resolve to the last app used
+        if re.match(r'^(?:open|launch|start)\s+(?:(?:this|that|the|current)\s+(?:app|application)|it|this|that)$', t_clean):
+            return Intent(action="open_app", app_name="", query="", raw=text)
+        open_match = re.search(r'^(?:open|launch|start|go\s+to|visit|bring\s+up|fire\s+up)\s+(?:up\s+)?(.+)', t_clean)
         if open_match:
             target = open_match.group(1).strip()
             return Intent(action="open_app", app_name=target, query=target, raw=text)
@@ -1113,10 +1137,10 @@ class IntentParser:
                 return Intent(action="volume_up", raw=text)
             if any(w in t_clean for w in ("down", "lower", "decrease", "softer", "less")):
                 return Intent(action="volume_down", raw=text)
-            if "mute" in t_clean:
-                return Intent(action="volume_mute", raw=text)
             if "unmute" in t_clean:
                 return Intent(action="volume_unmute", raw=text)
+            if "mute" in t_clean:
+                return Intent(action="volume_mute", raw=text)
         if t_clean in ("louder", "turn it up"):
             return Intent(action="volume_up", raw=text)
         if t_clean in ("softer", "turn it down", "quiet"):
@@ -1132,9 +1156,9 @@ class IntentParser:
                 return Intent(action="brightness_up", raw=text)
             if any(w in t_clean for w in ("down", "decrease", "less", "dim", "dimmer")):
                 return Intent(action="brightness_down", raw=text)
-        if t_clean in ("brighter", "increase brightness"):
+        if t_clean in ("brighter", "increase brightness") or "brighter" in t_clean:
             return Intent(action="brightness_up", raw=text)
-        if t_clean in ("dimmer", "decrease brightness", "dim screen"):
+        if any(w in t_clean for w in ("dimmer", "decrease brightness", "dim screen", "dim the screen", "dim my screen", "less bright")):
             return Intent(action="brightness_down", raw=text)
 
         # ── 6. System State ──────────────────────────────────
@@ -1146,9 +1170,9 @@ class IntentParser:
             return Intent(action="minimize_window", raw=text)
         if any(w in t_clean for w in ("maximize", "maximize window", "fullscreen", "make fullscreen", "full screen", "toggle fullscreen")):
             return Intent(action="fullscreen_window", raw=text)
-        if any(w in t_clean for w in ("show desktop", "go to desktop", "hide all windows", "clear desktop")):
+        if re.search(r'\b(?:show|go\s+to|hide)\s+(?:me\s+)?(?:the\s+|all\s+)?(?:desktop|windows)\b|\bhide\s+all\s+windows\b|\bclear\s+desktop\b', t_clean):
             return Intent(action="show_desktop", raw=text)
-        if any(w in t_clean for w in ("empty trash", "clear trash", "clean trash", "dump trash")):
+        if re.search(r'\b(?:empty|clear|clean|dump)\s+(?:the\s+)?(?:trash|bin)\b', t_clean):
             return Intent(action="empty_trash", raw=text)
         if any(w in t_clean for w in ("what can you do", "help", "commands", "show commands", "list commands", "voice commands", "all commands")):
             return Intent(action="help", raw=text)
@@ -1158,7 +1182,7 @@ class IntentParser:
             return Intent(action="sleep", raw=text)
         if any(w in t_clean for w in ("quit", "close jarvis", "exit jarvis", "stop jarvis")):
             return Intent(action="quit", raw=text)
-        if any(w in t_clean for w in ("what time", "current time", "tell me the time", "time is it")) or t_clean == "time":
+        if any(w in t_clean for w in ("what time", "current time", "tell me the time", "time is it", "what s the time", "what is the time")) or t_clean == "time":
             return Intent(action="time", raw=text)
         if any(w in t_clean for w in ("what date", "today s date", "todays date", "what is the date")):
             return Intent(action="time", raw=text)
@@ -1242,12 +1266,19 @@ class IntentParser:
             return Intent(action="file_op", sub_action="info", file_path=fp, query=fp, raw=text)
 
         # ── 12. Reminders & Tasks ────────────────────────────
-        if any(w in t_clean for w in ("remind me", "reminder", "set reminder")):
+        if any(w in t_clean for w in ("remind me", "reminder", "set reminder")) or re.search(
+            r'\btell me\b.*\d+\s*(?:sec\w*|min\w*|hour\w*|hrs?\b)'
+            r'|\b\d+\s*(?:sec\w*|min\w*|hour\w*|hrs?)\s+(?:later|from now)\b', t_clean
+        ):
             return Intent(action="reminder", query=text, raw=text)
         if any(w in t_clean for w in ("list tasks", "show tasks", "my tasks")):
             return Intent(action="list_tasks", raw=text)
         if any(w in t_clean for w in ("cancel task", "delete task")):
             return Intent(action="cancel_task", query=text, raw=text)
+        # Water intake acknowledgements ("I drank water") — after reminder rules so
+        # "remind me to drink water" still creates a reminder.
+        if re.search(r'\b(?:i\s+(?:just\s+)?(?:drank|drink|had)\s+(?:some\s+)?water|drank\s+water|finished\s+(?:my\s+)?water)\b', t_clean):
+            return Intent(action="water_done", raw=text)
 
         # ── 13. Fuzzy rescue: STT garbles short commands ("open vs code" → "open b code",
         # "leave discord voice" → "leaf spot boys"). Snap to the closest known command
@@ -1314,6 +1345,7 @@ Speak as a confident, caring AI with actual personality — like JARVIS from Iro
     def __init__(self, memory: ConversationMemory, screen_reader: Optional['ScreenReader'] = None):
         self.memory  = memory
         self.screen  = screen_reader
+        self.profile = None
         self._llm    = get_llm() if get_llm else None
         self._lock   = threading.Lock()
         self._init()
@@ -1327,6 +1359,15 @@ Speak as a confident, caring AI with actual personality — like JARVIS from Iro
     def _reset_chat(self):
         """Start a fresh chat session."""
         pass
+
+    def _system_with_profile(self) -> str:
+        base = self._HUMAN_SYSTEM
+        if self.profile:
+            text = self.profile.summary()
+            if text:
+                base += ("\n\nWHAT YOU KNOW ABOUT BOSS (authoritative — use it naturally, "
+                         f"never recite it as a list):\n{text}")
+        return base
 
     def generate(self, prompt: str, inject_screen: bool = False) -> str:
         if not self._llm or not self._llm.is_available:
@@ -1345,7 +1386,7 @@ Speak as a confident, caring AI with actual personality — like JARVIS from Iro
                 history = self.memory.get_messages(max_turns=4)
                 reply = self._llm.generate(
                     prompt=full_prompt,
-                    system_prompt=self._HUMAN_SYSTEM,
+                    system_prompt=self._system_with_profile(),
                     messages=history,
                     temperature=0.85,
                     max_tokens=250,
@@ -1378,12 +1419,7 @@ Speak as a confident, caring AI with actual personality — like JARVIS from Iro
             return datetime.now().strftime("It's %I:%M %p, Boss.")
         if "date" in p:
             return datetime.now().strftime("Today is %A, %B %d, %Y, Boss.")
-        return random.choice([
-            "Boss, I didn't understand that.",
-            "Sir, I didn't understand that.",
-            "I'm sorry Boss, I didn't catch that.",
-            "Sir, I didn't quite get that. Could you repeat?",
-        ])
+        return "Sorry Boss, I didn't catch that. Say 'help' for my built-in commands, or add an LLM API key in the env file for smart answers."
 
 
 # ══════════════════════════════════════════════════════════════
@@ -1642,12 +1678,14 @@ class VoiceEngine:
         self.is_speaking  = threading.Event()
         self._tts_lock    = threading.Lock()
         self._tts_proc: Optional[subprocess.Popen] = None
+        self._tts_gen     = 0
         self._last_spoken = {"text": "", "time": 0.0, "end": 0.0}
         self._mute_until  = 0.0
         self._use_confirmation = threading.Event()
         self._main_cb = None
         self._confirmation_cb = None
         self._sr_recognizer = sr.Recognizer() if sr else None
+        self._google_retry_after = 0.0
 
         try:
             self.vad: Optional[StreamingVAD] = StreamingVAD()
@@ -1658,7 +1696,7 @@ class VoiceEngine:
 
         logger.info(f"✅ Whisper ready: {Config.STT_MODEL} ({device}/{compute})")
         if self._sr_recognizer:
-            logger.info(f"✅ Hybrid STT ready: Whisper ({Config.STT_MODEL}) primary + Google Speech ({Config.STT_LANGUAGE}) fallback")
+            logger.info(f"✅ Hybrid STT ready: Google Speech ({Config.STT_LANGUAGE}) primary + Whisper ({Config.STT_MODEL}) offline fallback")
 
     @staticmethod
     def _best_device() -> Tuple[str, str]:
@@ -1692,7 +1730,7 @@ class VoiceEngine:
         if not Config.VOICE_LOCK:
             return True
         if self._speaker_profile is None:
-            profile_path = "voice_profile.npz"
+            profile_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "voice_profile.npz")
             if not os.path.exists(profile_path):
                 logger.warning("Voice lock ON but no voice_profile.npz — run enroll_voice.py. Allowing everyone.")
                 return True
@@ -1760,38 +1798,42 @@ class VoiceEngine:
             if dur < 0.25:
                 return ""
 
-            # 1. Local Offline Whisper primary (accent-tolerant, no network needed)
+            # 1. Google STT first — ~1s and handles accents/names (logs: 0.8-2.1s vs
+            #    2-10s for Whisper). Skipped for 60s after a failure so offline mode
+            #    doesn't pay the network timeout on every single command.
             raw = ""
-            engine = "Whisper"
-            audio_np = self._prepare_audio(audio_bytes)
-            segments, info = self.whisper.transcribe(
-                audio_np,
-                task="transcribe",
-                language=None if Config.STT_MODEL.endswith(".en") else "en",
-                beam_size=5,
-                best_of=5,
-                temperature=[0.0, 0.2, 0.4],
-                vad_filter=False,
-                condition_on_previous_text=False,
-                without_timestamps=True,
-                no_speech_threshold=0.6,
-                log_prob_threshold=-1.0,
-                compression_ratio_threshold=2.4,
-                initial_prompt=self._STT_PROMPT,
-            )
-            kept = []
-            for s in segments:
-                if s.no_speech_prob > 0.6 and s.avg_logprob < -0.7:
-                    continue
-                if s.avg_logprob < -1.25 or s.compression_ratio > 2.6:
-                    continue
-                kept.append(s.text)
-            raw = " ".join(kept).strip()
-
-            # 2. Fallback to Google STT if Whisper heard nothing
-            if not raw:
-                engine = "Google"
+            engine = "Google"
+            if time.time() >= self._google_retry_after:
                 raw = self._transcribe_google(audio_bytes)
+                if not raw:
+                    self._google_retry_after = time.time() + 60
+
+            # 2. Local offline Whisper fallback (no network needed)
+            if not raw:
+                engine = "Whisper"
+                audio_np = self._prepare_audio(audio_bytes)
+                segments, info = self.whisper.transcribe(
+                    audio_np,
+                    task="transcribe",
+                    language=None if Config.STT_MODEL.endswith(".en") else "en",
+                    beam_size=1,          # greedy: single decode pass — beam 5 + temp retries caused 8-17s STT
+                    temperature=0.0,      # no temperature fallback retries (each retry = full re-decode)
+                    vad_filter=True,      # trim silence/noise from captures before decoding (~2x on long clips)
+                    condition_on_previous_text=False,
+                    without_timestamps=True,
+                    no_speech_threshold=0.6,
+                    log_prob_threshold=-1.0,
+                    compression_ratio_threshold=2.4,
+                    initial_prompt=self._STT_PROMPT,
+                )
+                kept = []
+                for s in segments:
+                    if s.no_speech_prob > 0.6 and s.avg_logprob < -0.7:
+                        continue
+                    if s.avg_logprob < -1.25 or s.compression_ratio > 2.6:
+                        continue
+                    kept.append(s.text)
+                raw = " ".join(kept).strip()
 
             text = raw.lower()
             if text:
@@ -1880,6 +1922,29 @@ class VoiceEngine:
             text = re.sub(pat, rep, text, flags=re.IGNORECASE)
         return re.sub(r'\s+', ' ', text).strip()
 
+    @staticmethod
+    def _edge_cmd(text: str, out_file: str, voice: str, rate: str) -> List[str]:
+        return [sys.executable, "-m", "edge_tts", "--voice", voice,
+                "--rate", rate, "--text", text, "--write-media", out_file]
+
+    @staticmethod
+    def _say_cmd(text: str, voice: str, rate: int) -> List[str]:
+        return ["say", "-v", voice, "-r", str(rate), text]
+
+    @staticmethod
+    def _edge_available() -> bool:
+        import importlib.util
+        return importlib.util.find_spec("edge_tts") is not None
+
+    @staticmethod
+    def _synthesize_edge(text: str, out_file: str):
+        subprocess.run(
+            VoiceEngine._edge_cmd(text, out_file, Config.VOICE_NAME, Config.TTS_RATE),
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20,
+        )
+        if not os.path.exists(out_file) or os.path.getsize(out_file) == 0:
+            raise RuntimeError("edge-tts produced no audio")
+
     def speak(self, text: str, force: bool = False) -> bool:
         text = text.strip()
         if not text:
@@ -1888,6 +1953,8 @@ class VoiceEngine:
         if not force and text == self._last_spoken["text"] and now - self._last_spoken["time"] < 3.0:
             return False
         self._last_spoken = {"text": text, "time": now, "end": now}
+        self._tts_gen += 1
+        gen = self._tts_gen
 
         # Immediately interrupt any previous speech so voices never overlap
         if self._tts_proc and self._tts_proc.poll() is None:
@@ -1897,20 +1964,40 @@ class VoiceEngine:
                 pass
 
         def _run():
+            tmp_file = None
             with self._tts_lock:
                 self.is_speaking.set()
                 if self._tts_proc and self._tts_proc.poll() is None:
                     self._tts_proc.terminate()
                     self._tts_proc.wait()
                 try:
+                    play_cmd = None
+                    if Config.TTS_ENGINE == "edge-tts" and self._edge_available():
+                        tmp_file = os.path.join(
+                            tempfile.gettempdir(),
+                            f"jarvis_tts_{os.getpid()}_{time.time_ns()}.mp3",
+                        )
+                        try:
+                            self._synthesize_edge(text, tmp_file)
+                            play_cmd = ["afplay", tmp_file]
+                        except Exception as e:
+                            logger.warning(f"edge-tts unavailable ({e}) — using macOS voice")
+                    if gen != self._tts_gen:
+                        return
+                    if play_cmd is None:
+                        play_cmd = self._say_cmd(text, Config.TTS_FALLBACK_VOICE, Config.VOICE_RATE)
                     self._tts_proc = subprocess.Popen(
-                        ["say", "-v", Config.VOICE_NAME, "-r", str(Config.VOICE_RATE), text],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        play_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                     )
                     self._tts_proc.wait()
                 except Exception as e:
                     logger.error(f"TTS error: {e}")
                 finally:
+                    if tmp_file:
+                        try:
+                            os.remove(tmp_file)
+                        except OSError:
+                            pass
                     self.is_speaking.clear()
                     self._last_spoken["end"] = time.time()
                     self._mute_until = time.time() + 0.35
@@ -1923,18 +2010,40 @@ class VoiceEngine:
         if not text:
             return False
         self.is_speaking.set()
+        tmp_file = None
         try:
             now = time.time()
             self._last_spoken = {"text": text, "time": now, "end": now}
-            subprocess.run(
-                ["say", "-v", Config.VOICE_NAME, "-r", str(Config.VOICE_RATE), text],
-                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
+            played = False
+            if Config.TTS_ENGINE == "edge-tts" and self._edge_available():
+                tmp_file = os.path.join(
+                    tempfile.gettempdir(),
+                    f"jarvis_tts_{os.getpid()}_{time.time_ns()}.mp3",
+                )
+                try:
+                    self._synthesize_edge(text, tmp_file)
+                    subprocess.run(
+                        ["afplay", tmp_file], check=False,
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    )
+                    played = True
+                except Exception as e:
+                    logger.warning(f"edge-tts unavailable ({e}) — using macOS voice")
+            if not played:
+                subprocess.run(
+                    self._say_cmd(text, Config.TTS_FALLBACK_VOICE, Config.VOICE_RATE),
+                    check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
             return True
         except Exception as e:
             logger.error(f"TTS sync error: {e}")
             return False
         finally:
+            if tmp_file:
+                try:
+                    os.remove(tmp_file)
+                except OSError:
+                    pass
             self.is_speaking.clear()
             self._last_spoken["end"] = time.time()
             self._mute_until = time.time() + 0.35
@@ -2287,11 +2396,16 @@ class ProactiveAssistant:
         self._last_proactive = now
         self._last_water_reminder = now
         self._last_mic_off_reminder = now
+        self._last_news_date = None
         self._tip_idx = 0
 
     def on_mic_toggle(self, mic_on: bool):
         """Reset the 25-minute mic-off reminder timer whenever mic state changes."""
         self._last_mic_off_reminder = time.time()
+
+    def note_water_drunk(self):
+        """User said they drank water — restart the full hydration countdown."""
+        self._last_water_reminder = time.time()
 
     def start(self):
         self.is_running = True
@@ -2344,7 +2458,12 @@ class ProactiveAssistant:
             self._say(msg)
             return
 
-        # 2. If Microphone is OFF → remind every 25 minutes that mic is off
+        # 2. Daily news briefing — once per day, after NEWS_BRIEFING_TIME
+        if self._news_due():
+            self._say(SystemControl.get_news_briefing(Config.NEWS_TOPICS))
+            return
+
+        # 3. If Microphone is OFF → remind every 25 minutes that mic is off
         if not self.is_mic_on():
             mic_off_interval = Config.MIC_OFF_REMINDER_MINUTES * 60
             if (now - self._last_mic_off_reminder) >= mic_off_interval:
@@ -2357,7 +2476,7 @@ class ProactiveAssistant:
             # Keep mic-off timer fresh while mic is on
             self._last_mic_off_reminder = now
 
-        # 3. General proactive messages (only when mic is ON, throttled to 10m apart)
+        # 4. General proactive messages (only when mic is ON, throttled to 10m apart)
         if now - self._last_proactive < 600:
             return
 
@@ -2370,6 +2489,21 @@ class ProactiveAssistant:
         # Idle check-in (after 20 minutes of no user activity)
         if now - self.get_last_activity() >= Config.PROACTIVE_IDLE_THRESHOLD:
             self._say(random.choice(self._IDLE_MSGS))
+
+    def _news_due(self) -> bool:
+        """True once per calendar day, at/after NEWS_BRIEFING_TIME (HH:MM)."""
+        today = datetime.now().strftime("%Y-%m-%d")
+        if self._last_news_date == today:
+            return False
+        try:
+            hh, mm = map(int, Config.NEWS_BRIEFING_TIME.split(":"))
+        except Exception:
+            return False
+        now = datetime.now()
+        if (now.hour, now.minute) >= (hh, mm):
+            self._last_news_date = today
+            return True
+        return False
 
     def _say(self, msg: str):
         logger.info(f"🤖 Proactive: {msg}")
@@ -2390,7 +2524,10 @@ class SystemControl:
     @staticmethod
     def _osa(script: str) -> bool:
         try:
-            subprocess.run(["osascript", "-e", script], check=False, timeout=5)
+            r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=5)
+            if r.returncode != 0:
+                logger.warning(f"AppleScript failed: {(r.stderr or '').strip()[:200]}")
+                return False
             return True
         except Exception as e:
             logger.error(f"AppleScript error: {e}")
@@ -2407,11 +2544,24 @@ class SystemControl:
 
     @classmethod
     def brightness_up(cls) -> bool:
-        return cls._osa('tell application "System Events" to key code 113')
+        return cls._osa('tell application "System Events" to key code 144')
 
     @classmethod
     def brightness_down(cls) -> bool:
-        return cls._osa('tell application "System Events" to key code 144')
+        return cls._osa('tell application "System Events" to key code 145')
+
+    @staticmethod
+    def frontmost_app_name() -> str:
+        """Name of the app the user is currently looking at ('' on failure)."""
+        try:
+            r = subprocess.run(
+                ["osascript", "-e",
+                 'tell application "System Events" to get name of first process whose frontmost is true'],
+                capture_output=True, text=True, timeout=2,
+            )
+            return r.stdout.strip() if r.returncode == 0 else ""
+        except Exception:
+            return ""
 
     @staticmethod
     def lock_screen() -> bool:
@@ -2608,6 +2758,10 @@ class SystemControl:
         if clean_target in SystemControl._SITE_TAB_KEYWORDS:
             if SystemControl.close_browser_tab_matching(clean_target):
                 return True
+        if not clean_target:
+            clean_target = SystemControl.frontmost_app_name()
+            if not clean_target:
+                return False
         aliases = {
             "vs code": "Visual Studio Code",
             "vscode": "Visual Studio Code",
@@ -2805,6 +2959,53 @@ class SystemControl:
         except Exception as e:
             logger.warning(f"Weather lookup fallback: {e}")
         return "Could not retrieve live weather right now, Boss."
+
+    @staticmethod
+    def get_news(topic: str = "", limit: int = 6) -> List[str]:
+        """Top headlines via Google News RSS — free, no API key, works for any topic."""
+        try:
+            import xml.etree.ElementTree as ET
+            q = urllib.parse.quote(topic.strip()) if topic.strip() else ""
+            url = (f"https://news.google.com/rss/search?q={q}&hl=en-IN&gl=IN&ceid=IN:en" if q
+                   else "https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en")
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                data = resp.read().decode("utf-8", "ignore")
+            titles = []
+            for item in ET.fromstring(data).iter("item"):
+                title = (item.findtext("title") or "").strip()
+                src = (item.findtext("source") or "").strip()
+                if title:
+                    titles.append(f"{title} from {src}" if src else title)
+                if len(titles) >= limit:
+                    break
+            return titles
+        except Exception as e:
+            logger.warning(f"News fetch failed: {e}")
+            return []
+
+    @classmethod
+    def get_news_briefing(cls, topic: str = "") -> str:
+        """Spoken news briefing: LLM summary if available, raw headlines otherwise."""
+        topic = (topic or "").replace("latest", "").replace("today", "").strip()
+        headlines = cls.get_news(topic)
+        if not headlines:
+            return "Could not fetch the news right now, Boss."
+        lead = f"Here are the latest headlines on {topic}." if topic else "Here are the latest news headlines."
+        llm = get_llm() if get_llm else None
+        if llm and llm.is_available:
+            try:
+                summary = llm.generate(
+                    prompt="Summarize these news headlines into 2-3 short sentences, spoken style, no markdown:\n"
+                           + "\n".join(headlines),
+                    system_prompt="You are a news reader for a voice assistant. Concise and natural.",
+                    temperature=0.3, max_tokens=150,
+                ).strip()
+                if summary:
+                    return f"{lead} {summary}"
+            except Exception as e:
+                logger.warning(f"News LLM summary failed: {e}")
+        return lead + " " + " ".join(headlines)
 
     @staticmethod
     def get_disk_space() -> str:
@@ -3197,29 +3398,79 @@ class SystemControl:
 # ══════════════════════════════════════════════════════════════
 
 class PersonalMemory:
-    """Persistent long-term memory for Boss profile, personal preferences, and custom facts."""
-    FILE_PATH = "memory/profile.json"
+    """Persistent long-term memory for Boss profile, personal preferences, and custom facts.
 
-    def __init__(self):
+    Backed by a human-editable myself.json (free-form keys allowed). Loaded once at
+    startup and reloaded automatically if the file is edited while Jarvis runs.
+    """
+    FILE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "myself.json")
+
+    def __init__(self, path: Optional[str] = None):
         self._lock = threading.Lock()
+        self.file_path = path or self.FILE_PATH
+        self._mtime = 0.0
         self._data = {"name": "", "facts": [], "preferences": {}}
         self._load()
 
     def _load(self):
         try:
-            os.makedirs("memory", exist_ok=True)
-            if os.path.exists(self.FILE_PATH):
-                with open(self.FILE_PATH, "r", encoding="utf-8") as f:
-                    self._data = json.load(f)
+            if not os.path.exists(self.file_path):
+                legacy = os.path.join(os.path.dirname(os.path.abspath(__file__)), "memory", "profile.json")
+                if self.file_path != legacy and os.path.exists(legacy):
+                    with open(legacy, "r", encoding="utf-8") as f:
+                        self._data = json.load(f)
+                    self._save()
+                    return
+                os.makedirs(os.path.dirname(os.path.abspath(self.file_path)) or ".", exist_ok=True)
+                self._save()
+                return
+            with open(self.file_path, "r", encoding="utf-8") as f:
+                self._data = json.load(f)
+            self._mtime = os.path.getmtime(self.file_path)
         except Exception as e:
             logger.warning(f"Failed to load memory profile: {e}")
 
     def _save(self):
         try:
-            with open(self.FILE_PATH, "w", encoding="utf-8") as f:
+            os.makedirs(os.path.dirname(os.path.abspath(self.file_path)) or ".", exist_ok=True)
+            with open(self.file_path, "w", encoding="utf-8") as f:
                 json.dump(self._data, f, indent=2)
+            self._mtime = os.path.getmtime(self.file_path)
         except Exception as e:
             logger.error(f"Failed to save memory profile: {e}")
+
+    def _reload_if_changed(self):
+        try:
+            if os.path.getmtime(self.file_path) != self._mtime:
+                self._load()
+        except OSError:
+            pass
+
+    def summary(self, max_chars: int = 700) -> str:
+        """Compact one-line profile for prompts and offline replies (no LLM needed)."""
+        self._reload_if_changed()
+        with self._lock:
+            data = dict(self._data)
+        parts = []
+        if data.get("name"):
+            parts.append(f"name: {data['name']}")
+        for key, value in data.items():
+            if key in ("name", "facts", "preferences") or key.startswith("_") or not value:
+                continue
+            if isinstance(value, (dict, list)):
+                value = ({k: v for k, v in value.items() if v} if isinstance(value, dict)
+                         else [v for v in value if v])
+                if not value:
+                    continue
+            text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+            parts.append(f"{key}: {text}")
+        if data.get("preferences"):
+            prefs = data["preferences"]
+            text = prefs if isinstance(prefs, str) else json.dumps(prefs, ensure_ascii=False)
+            parts.append(f"preferences: {text}")
+        if data.get("facts"):
+            parts.append("facts: " + "; ".join(map(str, data["facts"])))
+        return " | ".join(parts)[:max_chars]
 
     def set_name(self, name: str) -> str:
         clean_name = name.strip().title()
@@ -3229,6 +3480,7 @@ class PersonalMemory:
         return f"Understood, I will call you {clean_name} from now on."
 
     def get_name(self) -> str:
+        self._reload_if_changed()
         with self._lock:
             return self._data.get("name", "")
 
@@ -3242,19 +3494,10 @@ class PersonalMemory:
                 facts.append(clean)
                 self._save()
         return f"I have committed that to memory, Boss: '{clean}'."
-
     def recall_facts(self) -> str:
-        with self._lock:
-            name = self._data.get("name")
-            facts = self._data.get("facts", [])
-        parts = []
-        if name:
-            parts.append(f"Your name is {name}.")
-        if facts:
-            summary = "; ".join(facts[-5:])
-            parts.append(f"I remember the following: {summary}.")
-        if parts:
-            return " ".join(parts)
+        text = self.summary()
+        if text:
+            return f"Here's what I know about you, Boss: {text}."
         return "I don't have any saved memories about you yet, Boss. You can tell me 'my name is...' or 'remember that...'."
 
     def clear(self) -> str:
@@ -3682,6 +3925,38 @@ class JarvisGUI:
 #                   COMMAND PROCESSOR
 # ══════════════════════════════════════════════════════════════
 
+def _clean_reminder_phrase(text: str) -> str:
+    """Drop reminder filler so 'tell me to go outside later' → 'go outside'."""
+    text = re.sub(r'^(?:jarvis\s+)?(?:please\s+)?(?:tell me|remind me)(?:\s+(?:to|about))?\s*', '', text, flags=re.IGNORECASE)
+    text = re.sub(r'\b(?:later|from now)\b', ' ', text, flags=re.IGNORECASE)
+    return re.sub(r'\s+', ' ', text).strip(' ,.')
+
+
+def _parse_reminder_message(text: str) -> Tuple[int, str, str]:
+    """Parse reminder phrasing → (delay_minutes, message, at_time)."""
+    at_match = re.search(r'\bat\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?', text, re.IGNORECASE)
+    if at_match:
+        hour, minute = int(at_match.group(1)), int(at_match.group(2) or 0)
+        meridiem = (at_match.group(3) or "").lower()
+        if meridiem == "pm" and hour < 12:
+            hour += 12
+        elif meridiem == "am" and hour == 12:
+            hour = 0
+        stripped = re.sub(r'\bat\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?', '', text, flags=re.IGNORECASE)
+        return 0, _clean_reminder_phrase(stripped), f"{hour}:{minute:02d}"
+
+    minutes = 5
+    time_match = re.search(r'(\d+)\s*(?:minute|min|m\b)', text, re.IGNORECASE)
+    hour_match = re.search(r'(\d+)\s*(?:hour|hr|h\b)', text, re.IGNORECASE)
+    if time_match:
+        minutes = int(time_match.group(1))
+    elif hour_match:
+        minutes = int(hour_match.group(1)) * 60
+
+    cleaned = re.sub(r'(?:remind me |in )?\d+\s*(?:minute|min|hour|hr|m|h)\w*\s*(?:to |about )?', '', text, flags=re.IGNORECASE)
+    return minutes, _clean_reminder_phrase(cleaned) or _clean_reminder_phrase(text), ""
+
+
 class CommandProcessor:
     def __init__(
         self,
@@ -3712,6 +3987,8 @@ class CommandProcessor:
         self.proactive       = proactive
         self.sys             = SystemControl()
         self.daily           = HumanDailyTools(voice)
+        if ai is not None:
+            ai.profile = self.daily.memory
         self.music           = MusicPlayer()
         self.messenger       = SmartMessenger()
         self.confirm_queue   = queue.Queue()
@@ -3825,9 +4102,11 @@ class CommandProcessor:
         elif a == "volume_unmute":
             self.sys.volume_unmute(); self.voice.speak("Unmuted, Boss")
         elif a == "brightness_up":
-            self.sys.brightness_up(); self.voice.speak("Brighter, Boss")
+            ok = self.sys.brightness_up()
+            self.voice.speak("Brighter, Boss" if ok else "I couldn't change the brightness, Boss. Check accessibility permission for Terminal.")
         elif a == "brightness_down":
-            self.sys.brightness_down(); self.voice.speak("Dimmed, Boss")
+            ok = self.sys.brightness_down()
+            self.voice.speak("Dimmed, Boss" if ok else "I couldn't change the brightness, Boss. Check accessibility permission for Terminal.")
         elif a == "sleep":
             self._handle_sleep()
         elif a == "lock":
@@ -3898,10 +4177,21 @@ class CommandProcessor:
             self.voice.speak(self.daily.memory.remember_fact(intent.query))
         elif a == "recall_memory":
             self.voice.speak(self.daily.memory.recall_facts())
+        elif a == "open_profile":
+            try:
+                subprocess.run(["open", "-t", self.daily.memory.file_path], check=False, timeout=5)
+                self.voice.speak("Opening your profile, Boss. Changes are picked up instantly.")
+            except Exception as e:
+                logger.error(f"Failed to open profile: {e}")
+                self.voice.speak("I couldn't open your profile file, Boss.")
         elif a == "clear_memory":
             self.voice.speak(self.daily.memory.clear())
         elif a == "weather":
             self.voice.speak(self.sys.get_weather(intent.query))
+        elif a == "water_done":
+            self._handle_water_done()
+        elif a == "news":
+            self.voice.speak(self.sys.get_news_briefing(intent.query))
         elif a == "disk_space":
             self.voice.speak(self.sys.get_disk_space())
         elif a == "wifi_status":
@@ -4104,10 +4394,13 @@ class CommandProcessor:
 
     def _handle_open(self, intent: Intent):
         raw_target = (intent.app_name or intent.query or "").strip().lower()
-        target = re.sub(r'^(?:open|launch|start|go\s+to|bring\s+up)\s+', '', raw_target).strip()
+        target = re.sub(r'^(?:open|launch|start|go\s+to|bring\s+up|fire\s+up)\s+(?:up\s+)?', '', raw_target).strip()
         if not target:
-            self.voice.speak("What would you like me to open, Boss?")
-            return
+            # "open this app" / "open it" → the last app opened in this session
+            target = getattr(self, "_last_app", "").lower()
+            if not target:
+                self.voice.speak("Which app should I open, Boss?")
+                return
 
         # 1. Websites & URLs
         url_map = {
@@ -4215,6 +4508,7 @@ class CommandProcessor:
         self.gui.log_message(f"🚀 Opening {app_to_open}", "JARVIS")
         success = self.sys.open_app(app_to_open)
         if success:
+            self._last_app = app_to_open
             self.voice.speak(f"Opening {app_to_open}, Boss.")
         else:
             self.voice.speak(f"Couldn't find app {target}. Searching for it on Google, Boss.")
@@ -4233,14 +4527,14 @@ class CommandProcessor:
             self.voice.speak(f"Couldn't quit {target}, Boss.")
 
     def _handle_close_window(self, intent: Intent):
-        target = intent.app_name or intent.query or ""
-        self.gui.log_message(f"❌ Closing window {target} (Cmd+W)", "JARVIS")
+        target = (intent.app_name or "").strip()
+        label = f"{target} window" if target else "active window"
+        self.gui.log_message(f"❌ Closing {label} (Cmd+W)", "JARVIS")
         success = self.sys.close_window(target)
         if success:
-            label = f"{target} window" if target else "window"
             self.voice.speak(f"Closed {label}, Boss.")
         else:
-            self.voice.speak("Couldn't close window, Boss.")
+            self.voice.speak("Couldn't close the window, Boss.")
 
     # ── Music Handler ─────────────────────────────────────────
 
@@ -4250,6 +4544,13 @@ class CommandProcessor:
         self.music.play(query)
 
     # ── System Handlers ───────────────────────────────────────
+
+    def _handle_water_done(self):
+        if self.proactive:
+            self.proactive.note_water_drunk()
+        self.voice.speak(
+            f"Great, Boss. Hydration logged. I'll remind you again in {Config.WATER_REMINDER_MINUTES} minutes."
+        )
 
     def _handle_sleep(self):
         self.voice.speak_sync("Sleeping now, Boss. Goodnight.")
@@ -4558,25 +4859,14 @@ class CommandProcessor:
             return
 
         # Try to extract time from the query
-        minutes = 5  # default
-        time_match = re.search(r'(\d+)\s*(?:minute|min|m\b)', message, re.IGNORECASE)
-        hour_match = re.search(r'(\d+)\s*(?:hour|hr|h\b)', message, re.IGNORECASE)
-        at_match = re.search(r'at\s+(\d{1,2}(?::\d{2})?)\s*(?:am|pm)?', message, re.IGNORECASE)
+        minutes, clean_msg, at_time = _parse_reminder_message(message)
 
-        if time_match:
-            minutes = int(time_match.group(1))
-        elif hour_match:
-            minutes = int(hour_match.group(1)) * 60
-        elif at_match:
-            task = self.scheduler.create_reminder(message, at_time=at_match.group(1))
+        if at_time:
+            task = self.scheduler.create_reminder(clean_msg, at_time=at_time)
             target_time = datetime.fromtimestamp(task.next_run).strftime("%I:%M %p")
             self.voice.speak(f"Got it, Boss. I'll remind you at {target_time}.")
-            self.gui.log_message(f"⏰ Reminder set: {message} at {target_time}", "SYS")
+            self.gui.log_message(f"⏰ Reminder set: {clean_msg} at {target_time}", "SYS")
             return
-
-        # Clean the message (remove time references)
-        clean_msg = re.sub(r'(?:remind me |in )?\d+\s*(?:minute|min|hour|hr|m|h)\w*\s*(?:to |about )?', '', message, flags=re.IGNORECASE).strip()
-        clean_msg = clean_msg or message
 
         task = self.scheduler.create_reminder(clean_msg, minutes=minutes)
         self.voice.speak(f"Got it, Boss. Reminder set for {minutes} minutes: {clean_msg}")
@@ -4892,14 +5182,15 @@ class Jarvis:
                     continue
 
                 self.gui.set_status("PROCESSING")
-                text = self.voice.transcribe(audio)
 
-                if not text:
+                # ── Voice lock first: don't spend STT time on stranger voices ──
+                if not self.voice.is_boss(audio):
                     self.gui.set_status("LISTENING" if self.active_mode else "IDLE")
                     continue
 
-                # ── Voice lock: drop commands not spoken by the enrolled voice ──
-                if not self.voice.is_boss(audio):
+                text = self.voice.transcribe(audio)
+
+                if not text:
                     self.gui.set_status("LISTENING" if self.active_mode else "IDLE")
                     continue
 

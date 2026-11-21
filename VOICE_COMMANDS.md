@@ -99,6 +99,8 @@ All commands can be spoken directly (e.g. *"open VS Code"*) or preceded by your 
 | :--- | :--- |
 | `set a timer for 5 minutes` / `timer for half an hour` | Background timer with voice + notification alarm |
 | `cancel the timer` | Cancels all running timers |
+| `remind me in 10 minutes to go outside` / `tell me to go outside in 10 minutes` | Speaks the reminder after 10 minutes |
+| `tell me to go outside 10 minutes later` / `go outside 10 minutes later` | Same reminder using "N minutes later" phrasing |
 | `what's the weather` / `weather in Delhi` | Live weather (no API key) |
 | `take a note buy milk` / `read my notes` / `clear my notes` | Quick notes |
 | `add call mom to my to do list` / `read my to do list` / `clear my to do list` | To-do list |
@@ -130,7 +132,8 @@ All commands can be spoken directly (e.g. *"open VS Code"*) or preceded by your 
 | `pomodoro` / `start pomodoro` / `focus session` | Launches an automated 25-minute Pomodoro focus sprint with voice alert on completion |
 | `network diagnostics` / `what is my ip` / `local ip` | Instant network check: Wi-Fi network SSID, local IP address, and internet connection |
 | `my name is <name>` / `call me <name>` | Sets your personal preferred name in persistent memory |
-| `who am i` / `what is my name` / `what do you remember about me` | Recalls saved personal profile, facts, and preferences from memory |
+| `who am i` / `what is my name` / `what do you remember about me` / `what do you know about me` | Recalls saved personal profile, facts, and preferences from memory |
+| `open my profile` / `open myself.json` | Opens `myself.json` (free-form profile file) in your default editor; edits are picked up instantly |
 | `remember that <fact>` / `don't forget that <fact>` | Commits custom facts, preferences, or secrets into persistent profile memory |
 | `clear my memory` / `forget everything` | Wipes personal profile facts and starts fresh |
 | `memo <text>` / `scratchpad <text>` | Instantly logs a timestamped memo directly to `~/Desktop/Jarvis_Scratchpad.txt` |
