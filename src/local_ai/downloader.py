@@ -9,6 +9,7 @@ import hashlib
 import logging
 import os
 import shutil
+import ssl
 import threading
 import time
 import urllib.error
@@ -132,7 +133,11 @@ class ModelDownloader:
             self.state, self.error = ERROR, str(e)
             log.warning("Download of %s failed: %s", self.model["id"], e)
         except (OSError, urllib.error.URLError) as e:
-            self.state, self.error = ERROR, "Download interrupted. Check your internet connection and try again."
+            if isinstance(getattr(e, "reason", e), ssl.SSLError):
+                msg = "Couldn't make a secure connection to the download server. Please update Aven and try again."
+            else:
+                msg = "Download interrupted. Check your internet connection and try again."
+            self.state, self.error = ERROR, msg
             log.warning("Download of %s interrupted: %s", self.model["id"], e)
         self._emit()
 

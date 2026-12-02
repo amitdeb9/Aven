@@ -28,6 +28,21 @@ POPOVER_W, POPOVER_H = 360, 486         # includes a 10px transparent margin for
 SETTINGS_W, SETTINGS_H = 900, 620
 
 
+def use_bundled_certificates() -> None:
+    """Point OpenSSL at certifi's CA list for every HTTPS request (model downloads,
+    updates, Google speech, weather…).
+
+    The bundled OpenSSL looks for certificates where python.org's Python keeps them
+    on the build machine, a folder most Macs don't have — so every HTTPS call failed.
+    """
+    try:
+        import certifi
+    except ImportError:
+        return
+    os.environ.setdefault("SSL_CERT_FILE", certifi.where())
+    os.environ.setdefault("REQUESTS_CA_BUNDLE", certifi.where())
+
+
 def main() -> None:
     app_config.load_environment()
     # `kill -USR1 <pid>` writes every thread's Python stack to the log (diagnosing hangs)
@@ -35,6 +50,7 @@ def main() -> None:
     if app_config.is_frozen():
         # Bundled command-line tools (flac for Google speech-to-text)
         os.environ["PATH"] = f"{app_config.resource_path('bin/tools')}{os.pathsep}{os.environ.get('PATH', '')}"
+        use_bundled_certificates()
     settings = app_config.load_settings()
     if not log.handlers:  # the engine adds the same console handler once it loads
         handler = logging.StreamHandler()
