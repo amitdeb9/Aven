@@ -1,8 +1,8 @@
 #!/bin/bash
 # Install or update Aven from the latest GitHub release.
 #
-#   Install:  curl -fsSL https://raw.githubusercontent.com/amitdeb9/jarvis/main/scripts/install.sh | bash
-#   Update:   curl -fsSL https://raw.githubusercontent.com/amitdeb9/jarvis/main/scripts/install.sh | bash -s update
+#   Install:  curl -fsSL https://raw.githubusercontent.com/amitdeb9/Aven/main/scripts/install.sh | bash
+#   Update:   curl -fsSL https://raw.githubusercontent.com/amitdeb9/Aven/main/scripts/install.sh | bash -s update
 #
 # Always downloads only the newest release, for this Mac's chip (Apple Silicon or Intel).
 #
@@ -11,7 +11,7 @@
 # (see launcher.py). The full app is downloaded only when its libraries changed.
 set -euo pipefail
 
-REPO="amitdeb9/jarvis"
+REPO="amitdeb9/Aven"
 APP="${AVEN_APP:-/Applications/Aven.app}"   # AVEN_APP / AVEN_HOME: only for testing this script
 MODE="${1:-install}"
 

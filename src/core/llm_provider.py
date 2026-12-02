@@ -176,7 +176,7 @@ class LLMProvider:
                 client = self._openai_client(
                     LLMConfig.OPENROUTER_BASE_URL,
                     LLMConfig.OPENROUTER_API_KEY,
-                    {"HTTP-Referer": "https://github.com/amitdeb9/jarvis", "X-Title": "Aven macOS Assistant"},
+                    {"HTTP-Referer": "https://github.com/amitdeb9/Aven", "X-Title": "Aven macOS Assistant"},
                 )
                 if client:
                     return self._candidate("openrouter", client,

@@ -23,7 +23,7 @@ LOGGER_NAME = "aven"
 WAKE_WORD = "hey aven"
 BUNDLE_ID = "com.amitdeb9.aven"
 VERSION = "0.2.7"
-GITHUB_REPO = "amitdeb9/jarvis"   # update checks read this repo's latest release
+GITHUB_REPO = "amitdeb9/Aven"   # update checks read this repo's latest release
 
 LOCAL_LLM_HOST = "127.0.0.1"
 LOCAL_LLM_PORT = 8080

@@ -9,8 +9,8 @@
 Say **“Hey Aven”** or press <kbd>⌥ Option</kbd> + <kbd>Space</kbd>, then ask it to open apps, set reminders,
 control your Mac, search the web, or just answer a question.
 
-[![Download](https://img.shields.io/github/v/release/amitdeb9/jarvis?label=download&color=00b8c4)](https://github.com/amitdeb9/jarvis/releases/latest)
-[![Build](https://img.shields.io/github/actions/workflow/status/amitdeb9/jarvis/build-macos.yml?label=build)](https://github.com/amitdeb9/jarvis/actions/workflows/build-macos.yml)
+[![Download](https://img.shields.io/github/v/release/amitdeb9/Aven?label=download&color=00b8c4)](https://github.com/amitdeb9/Aven/releases/latest)
+[![Build](https://img.shields.io/github/actions/workflow/status/amitdeb9/Aven/build-macos.yml?label=build)](https://github.com/amitdeb9/Aven/actions/workflows/build-macos.yml)
 ![macOS 13+](https://img.shields.io/badge/macOS-13%2B-000?logo=apple)
 ![Apple Silicon & Intel](https://img.shields.io/badge/Apple%20Silicon%20%26%20Intel-supported-444)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
@@ -41,10 +41,10 @@ control your Mac, search the web, or just answer a question.
 
 ```bash
 # Install
-curl -fsSL https://raw.githubusercontent.com/amitdeb9/jarvis/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/amitdeb9/Aven/main/scripts/install.sh | bash
 
 # Update to the latest version (does nothing if you're already up to date)
-curl -fsSL https://raw.githubusercontent.com/amitdeb9/jarvis/main/scripts/install.sh | bash -s update
+curl -fsSL https://raw.githubusercontent.com/amitdeb9/Aven/main/scripts/install.sh | bash -s update
 ```
 
 This installs Aven into `/Applications` and opens it for you — no `.dmg` to open by hand. Then just follow
@@ -55,10 +55,10 @@ under 1 MB instead of the whole app — from the Terminal command above or **Set
 updates**. Because the app itself isn't replaced, macOS also keeps the permissions you gave it. The full
 installer (about 85 MB) is only needed when Aven's built-in libraries change.
 
-The installers are also published to [GitHub Packages](https://github.com/amitdeb9/jarvis/pkgs/container/aven)
+The installers are also published to [GitHub Packages](https://github.com/amitdeb9/Aven/pkgs/container/aven)
 (`oras pull ghcr.io/amitdeb9/aven:latest`).
 
-Or get the installer yourself from **[Releases](https://github.com/amitdeb9/jarvis/releases/latest)**:
+Or get the installer yourself from **[Releases](https://github.com/amitdeb9/Aven/releases/latest)**:
 
 | Your Mac | Download |
 |---|---|
