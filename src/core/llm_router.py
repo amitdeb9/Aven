@@ -7,7 +7,8 @@ Routing modes (config.json "routing_mode"):
   cloud_first   cloud providers, then the local model (e.g. when Wi-Fi drops)
 
 The local model runs in llama-server, which LlamaServerManager starts lazily on
-the first request and unloads after the idle timeout.
+the first request and unloads after the idle timeout. With "share_local_llm" on it
+also serves other devices on the network (API key required) and stays loaded.
 """
 
 import json
@@ -27,6 +28,7 @@ from src.local_ai.server_manager import LOOPBACK_OPENER, LlamaServerManager
 logger = logging.getLogger("aven")
 
 LOCAL_PROVIDER = "aven_local"
+LOCAL_SHARE_KEY = "AVEN_LOCAL_API_KEY"   # secrets.json entry: key other devices use for the shared brain
 CUSTOM_PREFIX = "custom:"
 _OPENROUTER_DEFAULT_MODEL = LLMConfig.OPENROUTER_CHAT_MODEL
 
@@ -63,6 +65,8 @@ class LocalChatClient:
                 data=json.dumps(body).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
             )
+            if self.manager.share and self.manager.api_key:
+                req.add_header("Authorization", f"Bearer {self.manager.api_key}")
             try:
                 with LOOPBACK_OPENER.open(req, timeout=LOCAL_REQUEST_TIMEOUT) as resp:
                     data = json.load(resp)
@@ -142,10 +146,22 @@ class RoutedLLM(LLMProvider):
         idle = float(settings.get("auto_unload_minutes", 5)) * 60
         path = downloader.model_path(model)
         if self.manager is None:
-            self.manager = LlamaServerManager(path, context=model["context"], idle_timeout=idle)
+            self.manager = LlamaServerManager(path, context=model["context"], idle_timeout=idle, alias=model["id"])
         else:
-            self.manager.set_model(path, model["context"])
+            self.manager.set_model(path, model["context"], alias=model["id"])
             self.manager.set_idle_timeout(idle)
+        share = bool(settings.get("share_local_llm"))
+        self.manager.set_sharing(share, app_config.get_secret(LOCAL_SHARE_KEY) if share else "")
+        if share and not self.manager.is_running():
+            # Other devices can't wake the brain up themselves, so keep it loaded while shared
+            threading.Thread(target=self._start_shared, name="llama-share", daemon=True).start()
+
+    def _start_shared(self) -> None:
+        try:
+            self.manager.ensure_running()
+            logger.info("🌐 Offline brain shared on the network (port %s)", self.manager.port)
+        except Exception as e:
+            logger.warning("Couldn't start the shared offline brain: %s", e)
 
     def _custom_candidates(self, settings: Dict[str, Any]) -> List[Dict[str, Any]]:
         """OpenAI-compatible providers added in Settings → AI Brain → Add custom AI."""

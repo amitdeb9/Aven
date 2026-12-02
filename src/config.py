@@ -22,7 +22,7 @@ APP_NAME = "Aven"
 LOGGER_NAME = "aven"
 WAKE_WORD = "hey aven"
 BUNDLE_ID = "com.amitdeb9.aven"
-VERSION = "0.2.2"
+VERSION = "0.2.3"
 GITHUB_REPO = "amitdeb9/jarvis"   # update checks read this repo's latest release
 
 LOCAL_LLM_HOST = "127.0.0.1"
@@ -68,6 +68,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     # AI brain extras
     "openrouter_model": "",        # empty = default model
     "custom_providers": [],        # [{id, name, base_url, model}] — keys live in secrets.json
+    "share_local_llm": False,      # serve the offline brain to other devices on the network
 }
 
 # Keys accepted from a legacy .env file when migrating to secrets.json

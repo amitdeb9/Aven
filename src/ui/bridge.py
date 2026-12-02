@@ -15,6 +15,7 @@ import logging.handlers
 import os
 import queue
 import re
+import secrets
 import subprocess
 import threading
 import time
@@ -594,7 +595,8 @@ class Api:
         return {"catalog": catalog, "routing_mode": settings["routing_mode"],
                 "active_model": settings["active_model"], "active_model_name": active["name"] if active else None,
                 "keys": keys, "chain": chain, "pill": pill, "custom": custom,
-                "openrouter_model": settings.get("openrouter_model", "")}
+                "openrouter_model": settings.get("openrouter_model", ""),
+                "sharing": bool(settings.get("share_local_llm"))}
 
     def set_api_key(self, provider: str, key: str) -> Dict[str, Any]:
         if provider not in CLOUD_KEYS:
@@ -641,7 +643,8 @@ class Api:
             downloader.delete_model(model)
         settings = app_config.load_settings()
         if settings["active_model"] == model_id:
-            settings = app_config.save_settings({"active_model": None, "routing_mode": app_config.ROUTING_CLOUD_ONLY})
+            settings = app_config.save_settings({"active_model": None, "routing_mode": app_config.ROUTING_CLOUD_ONLY,
+                                                 "share_local_llm": False})
             self._reconfigure_brain(settings)
         return self.brain_status()
 
@@ -658,6 +661,76 @@ class Api:
         settings = app_config.save_settings({"active_model": model_id, "routing_mode": mode})
         self._reconfigure_brain(settings)
         return {"ok": True, "brain": self.brain_status()}
+
+    def model_info(self, model_id: str) -> Dict[str, Any]:
+        """Everything about one offline brain, plus how to use it from other devices."""
+        from src.core.llm_router import LOCAL_SHARE_KEY
+        model = hardware.find_model(self._catalog, model_id)
+        if not model:
+            return {"ok": False, "error": "Unknown model"}
+        path = downloader.model_path(model)
+        downloaded = downloader.is_downloaded(model)
+        settings = app_config.load_settings()
+        active = settings["active_model"] == model_id
+        tier = next((t for t in self._catalog["tiers"] if any(m["id"] == model_id for m in t["models"])), {})
+        quant = re.search(r"(I?Q\d[\w]*?|F16|BF16|F32)\.gguf$", model["file"], re.I)
+        info: Dict[str, Any] = {
+            "ok": True, "id": model["id"], "name": model["name"], "tier": tier.get("title", ""),
+            "file": model["file"], "path": str(path), "downloaded": downloaded, "active": active,
+            "size_gb": round(model["size_bytes"] / 1e9, 2), "quantization": quant.group(1).upper() if quant else "",
+            "context": model["context"], "min_ram_gb": model["min_ram_gb"], "sha256": model["sha256"],
+            "source": f"https://huggingface.co/{model['repo']}",
+            "downloaded_at": time.strftime("%d %b %Y, %H:%M", time.localtime(path.stat().st_mtime)) if downloaded else "",
+            "engine": "llama.cpp (llama-server)", "gpu": "Apple Metal GPU" if self._hw.is_apple_silicon else "CPU",
+            "running": False, "port": None,
+        }
+        llm = self._llm()
+        manager = getattr(llm, "manager", None) if active else None
+        if manager is not None:
+            info["running"] = manager.is_running()
+            info["port"] = manager.port
+        share = bool(settings.get("share_local_llm")) and active
+        port = info["port"] or app_config.LOCAL_LLM_PORT
+        info["local_url"] = f"http://127.0.0.1:{port}/v1"
+        info["sharing"] = share
+        if share:
+            key = app_config.get_secret(LOCAL_SHARE_KEY)
+            ip, host = _lan_ip(), _local_hostname()
+            info.update({
+                "api_key": key,
+                "lan_url": f"http://{ip}:{port}/v1" if ip else "",
+                "bonjour_url": f"http://{host}:{port}/v1" if host else "",
+                "model_name": model["id"],
+            })
+        return info
+
+    def set_local_sharing(self, enabled: bool) -> Dict[str, Any]:
+        """Let phones, laptops and apps on the same Wi-Fi use the offline brain in use."""
+        from src.core.llm_router import LOCAL_SHARE_KEY
+        settings = app_config.load_settings()
+        if enabled and not settings["active_model"]:
+            return {"ok": False, "error": "Choose “Use this brain” first."}
+        if enabled and not app_config.get_secret(LOCAL_SHARE_KEY):
+            app_config.set_secret(LOCAL_SHARE_KEY, "aven-" + secrets.token_urlsafe(24))
+        settings = app_config.save_settings({"share_local_llm": bool(enabled)})
+        self._reconfigure_brain(settings)
+        return self.model_info(settings["active_model"]) if settings["active_model"] else {"ok": True}
+
+    def new_share_key(self) -> Dict[str, Any]:
+        """Replace the sharing key (devices using the old one stop working)."""
+        from src.core.llm_router import LOCAL_SHARE_KEY
+        app_config.set_secret(LOCAL_SHARE_KEY, "aven-" + secrets.token_urlsafe(24))
+        settings = app_config.load_settings()
+        self._reconfigure_brain(settings)
+        return self.model_info(settings["active_model"]) if settings["active_model"] else {"ok": True}
+
+    def reveal_model(self, model_id: str) -> None:
+        model = hardware.find_model(self._catalog, model_id)
+        if model and downloader.is_downloaded(model):
+            subprocess.run(["open", "-R", str(downloader.model_path(model))], check=False)
+
+    def copy_text(self, text: str) -> None:
+        subprocess.run(["pbcopy"], input=str(text).encode("utf-8"), check=False)
 
     # ── Internals ──
 
@@ -683,6 +756,37 @@ class Api:
             self._ui.emit("download", **status)
         if status["state"] == downloader.DONE and not app_config.load_settings()["active_model"]:
             self.use_model(status["model_id"])  # first brain becomes active automatically
+
+
+def _lan_ip() -> str:
+    """This Mac's address on the local network ('' when offline). Sends no packets.
+
+    Wi-Fi/Ethernet (en0, en1, …) wins over the default route, which may be a VPN tunnel.
+    """
+    import socket
+    for i in range(6):
+        try:
+            ip = subprocess.run(["ipconfig", "getifaddr", f"en{i}"], capture_output=True, text=True, timeout=2).stdout.strip()
+        except Exception:
+            break
+        if ip:
+            return ip
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("10.255.255.255", 1))
+            ip = sock.getsockname()[0]
+        return "" if ip.startswith("127.") else ip
+    except OSError:
+        return ""
+
+
+def _local_hostname() -> str:
+    """Bonjour name, e.g. amits-macbook.local — keeps working when the IP changes."""
+    try:
+        name = subprocess.run(["scutil", "--get", "LocalHostName"], capture_output=True, text=True, timeout=2).stdout.strip()
+        return f"{name}.local" if name else ""
+    except Exception:
+        return ""
 
 
 def apply_settings(settings: Dict[str, Any]) -> None:

@@ -86,6 +86,19 @@ Choose how Aven thinks in **Settings → AI Brain**:
 - **Offline first** — local brain for everyday commands, cloud for the rest
 - **Cloud first** — cloud normally, switches to the local brain when Wi-Fi drops
 
+### Use your offline brain on other devices
+
+Click **Details** on a downloaded brain to see everything about it — size, quantization, context window,
+file location, checksum and whether it's loaded. Switch on **Use on other devices** and Aven shows a server
+URL, an API key and the model name: paste them into any OpenAI-compatible app (Open WebUI, Chatbox,
+Continue, …) on a phone or computer on the same Wi-Fi.
+
+```bash
+curl http://<your-mac-ip>:8080/v1/chat/completions \
+  -H "Authorization: Bearer <api-key>" -H "Content-Type: application/json" \
+  -d '{"model":"qwen3.5-2b","messages":[{"role":"user","content":"Hello"}]}'
+```
+
 ## 🎙️ Voice engines
 
 Pick how Aven turns your voice into text in **Settings → General → Voice engine**. It switches instantly.
@@ -114,7 +127,8 @@ The full list is in **Settings → Commands** and in [`assets/VOICE_COMMANDS.md`
 
 - API keys are stored only on your Mac (`~/Library/Application Support/Aven/secrets.json`, readable only by you).
 - In **Offline only** mode, speech, questions and answers never leave your Mac.
-- The offline brain listens on `127.0.0.1` only — it is never reachable from the network.
+- The offline brain listens on `127.0.0.1` only — unless you switch on **Use on other devices**; then it's
+  reachable on your local network and every request needs your secret API key.
 - Diagnostic logs are **off** by default.
 
 ## 🏗️ How it works

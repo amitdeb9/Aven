@@ -253,3 +253,16 @@ input[type=number] { padding: 6px 10px; border-radius: 8px; outline: none; backg
   position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); max-width: 360px;
   background: #1A2030; border: 1px solid var(--line); padding: 8px 14px; border-radius: 10px; font-size: 12.5px; z-index: 11;
 }
+
+/* Offline brain details */
+.modal-card.info-card { width: 520px; max-height: calc(100vh - 48px); overflow-y: auto; }
+.info-list { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 14px 0; font-size: 12.5px; }
+.info-list dt { color: var(--muted); }
+.info-list dd { margin: 0; word-break: break-all; }
+.share-box { border-top: 1px solid var(--line); padding-top: 12px; }
+.share-box .row { padding: 0 0 8px; border: 0; }
+.copy-field { display: flex; gap: 6px; margin: 4px 0 10px; }
+.copy-field code, .share-box pre { flex: 1; font: 11.5px/1.5 "SF Mono", ui-monospace, Menlo, monospace; background: rgba(255,255,255,.06);
+  border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; user-select: text; -webkit-user-select: text; word-break: break-all; }
+.share-box pre { white-space: pre-wrap; margin: 4px 0 10px; }
+.share-box label.small { display: block; color: var(--muted); }

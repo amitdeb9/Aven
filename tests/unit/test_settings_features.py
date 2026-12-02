@@ -164,6 +164,18 @@ class BackgroundSpeechTests(unittest.TestCase):
         api.save_settings({"mic_sensitivity": "normal"})
         self.assertEqual(engine.Config.MIN_SPEECH_LEVEL, 300)
 
+    def test_model_info_and_sharing_needs_active_brain(self):
+        api = make_api()
+        from src.local_ai import hardware
+        model = hardware.load_catalog()["tiers"][0]["models"][0]
+        info = api.model_info(model["id"])
+        self.assertTrue(info["ok"])
+        self.assertEqual((info["file"], info["quantization"], info["sharing"]), (model["file"], "Q4_K_M", False))
+        self.assertNotIn("api_key", info)
+        self.assertFalse(api.model_info("nope")["ok"])
+        config.save_settings({"active_model": None})
+        self.assertFalse(api.set_local_sharing(True)["ok"])
+
     def test_voice_engine_setting(self):
         from src.core import assistant_engine as engine
         api = make_api()

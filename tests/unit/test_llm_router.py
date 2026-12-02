@@ -6,6 +6,7 @@ Run from the project root:  python3 -m unittest discover -s tests/unit -t . -v
 import os
 import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -113,6 +114,18 @@ class RouterTests(unittest.TestCase):
         self.cloud.text = "a desktop"
         self.assertEqual(llm.generate_vision("describe", b"\x89PNG"), "a desktop")
         self.assertFalse(self.manager.is_running())
+
+    def test_sharing_starts_brain_for_other_devices(self):
+        config.set_secret(llm_router.LOCAL_SHARE_KEY, "aven-test-key")
+        llm = llm_router.RoutedLLM({"routing_mode": config.ROUTING_CLOUD_ONLY, "active_model": MODEL_ID,
+                                    "auto_unload_minutes": 5, "share_local_llm": True}, manager=self.manager)
+        deadline = time.monotonic() + 10
+        while not self.manager.is_running() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertTrue(self.manager.is_running(), "a shared brain starts without waiting for a request")
+        self.assertEqual((self.manager.share, self.manager.api_key, self.manager.alias), (True, "aven-test-key", MODEL_ID))
+        llm.reconfigure({"routing_mode": config.ROUTING_CLOUD_ONLY, "active_model": MODEL_ID, "share_local_llm": False})
+        self.assertFalse(self.manager.share)
 
     def test_offline_without_download_has_no_brain(self):
         llm = self.router(config.ROUTING_OFFLINE_ONLY, model_id="llama-3.3-70b")

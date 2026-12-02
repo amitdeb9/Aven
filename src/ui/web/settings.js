@@ -135,6 +135,7 @@
         <button class="btn ghost danger" data-act="delete">Delete</button></div>`;
     } else if (d.state === "done") {
       body = `<div class="model-actions">${active ? "" : `<button class="btn primary" data-act="use">Use this brain</button>`}
+        <button class="btn" data-act="info">Details${active && brain.sharing ? " · 🌐 Shared" : ""}</button>
         <button class="btn ghost danger" data-act="delete">Delete</button></div>`;
     } else {
       body = `${d.state === "error" ? `<p class="err">${esc(d.error)}</p>` : ""}
@@ -144,6 +145,72 @@
       <div class="model-head"><b>${esc(m.name)}</b><span>${badges}</span></div>
       <p class="model-meta">${m.size_gb} GB · runs fully on your Mac</p>${body}</div>`;
   }
+
+  // ── Offline brain details + share with other devices ──
+  let infoModel = null;
+  const copyField = (label, value) => `<label class="small">${label}</label>
+    <div class="copy-field"><code>${esc(value)}</code><button class="btn ghost" data-copy="${esc(value)}">Copy</button></div>`;
+
+  function renderModelInfo(m) {
+    infoModel = m;
+    $("#info-title").textContent = m.name;
+    $("#info-sub").textContent = m.active ? (m.running ? "In use · loaded in memory now" : "In use · loads when needed") : "Downloaded";
+    const rows = [
+      ["Model ID", m.id], ["Tier", m.tier], ["Download size", `${m.size_gb} GB`],
+      ["Quantization", m.quantization || "—"], ["Context window", `${m.context.toLocaleString()} tokens`],
+      ["Needs", `${m.min_ram_gb} GB memory`], ["Runs on", `${m.engine} · ${m.gpu}`],
+      ["Status", m.running ? `Running on port ${m.port}` : "Not loaded"],
+      ["Downloaded", m.downloaded_at || "—"], ["File", m.path],
+      ["Source", m.source], ["SHA-256", m.sha256],
+    ];
+    $("#info-list").innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("");
+
+    let share;
+    if (!m.active) {
+      share = `<p class="muted small">To use this brain from other devices, click “Use this brain” first.</p>`;
+    } else {
+      share = `<div class="row"><span><b>Use on other devices</b><small>Phones, laptops and apps on the same Wi-Fi can chat with this brain. Keeps it loaded in memory.</small></span>
+        <label class="switch"><input type="checkbox" id="info-share-on" ${m.sharing ? "checked" : ""}><i></i></label></div>`;
+      if (m.sharing) {
+        const url = m.lan_url || m.bonjour_url;
+        share += (m.lan_url ? copyField("Server URL (same Wi-Fi)", m.lan_url) : `<p class="err">Not connected to a network — connect to Wi-Fi to share.</p>`)
+          + (m.bonjour_url ? copyField("Or by name (if the IP changes)", m.bonjour_url) : "")
+          + copyField("API key", m.api_key) + copyField("Model", m.model_name)
+          + `<label class="small">Works in any OpenAI-compatible app (Open WebUI, Chatbox, Continue, LM Studio clients…). Test from another computer:</label>
+          <pre>curl ${esc(url)}/chat/completions \\
+  -H "Authorization: Bearer ${esc(m.api_key)}" \\
+  -H "Content-Type: application/json" \\
+  -d '{"model":"${esc(m.model_name)}","messages":[{"role":"user","content":"Hello"}]}'</pre>
+          <div class="model-actions"><button class="btn ghost" id="info-newkey">New key</button></div>
+          <p class="muted small">If macOS asks whether “llama-server” may accept incoming connections, click Allow. Your Mac must stay awake.</p>`;
+      }
+    }
+    $("#info-share").innerHTML = share;
+    $$("#info-modal [data-copy]").forEach((b) => (b.onclick = () => { api.copy_text(b.dataset.copy); toast("Copied"); }));
+    const sw = $("#info-share-on");
+    if (sw) sw.onchange = async (e) => {
+      const r = await api.set_local_sharing(e.target.checked);
+      if (r.ok === false) { toast(r.error); e.target.checked = false; return; }
+      renderModelInfo(r);
+      toast(e.target.checked ? "Shared on your network" : "Sharing off — only this Mac can use it");
+      refreshBrain();
+    };
+    const nk = $("#info-newkey");
+    if (nk) nk.onclick = async () => {
+      if (await confirmBox("Make a new key? Devices using the old key will stop working.", "New key")) {
+        renderModelInfo(await api.new_share_key()); toast("New key made");
+      }
+    };
+  }
+
+  async function showModelInfo(id) {
+    const m = await api.model_info(id);
+    if (m.ok === false) { toast(m.error); return; }
+    renderModelInfo(m);
+    $("#info-modal").classList.remove("hidden");
+  }
+  $("#info-close").onclick = () => $("#info-modal").classList.add("hidden");
+  $("#info-reveal").onclick = () => infoModel && api.reveal_model(infoModel.id);
 
   function renderBrain() {
     if (!brain) return;
@@ -159,6 +226,7 @@
           const act = b.dataset.act;
           if (act === "download") startDownload(id);
           if (act === "pause") api.pause_download(id);
+          if (act === "info") showModelInfo(id);
           if (act === "use") { const r = await api.use_model(id); if (r.brain) { brain = r.brain; renderBrain(); setSideStatus(); } }
           if (act === "delete" && await confirmBox("Delete this brain? You can download it again later.", "Delete")) {
             brain = await api.delete_model(id); renderBrain(); setSideStatus();

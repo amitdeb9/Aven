@@ -248,6 +248,23 @@ class ServerManagerTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--host") + 1], "127.0.0.1")
         self.assertEqual(cmd[cmd.index("--reasoning-budget") + 1], "0")
 
+    def test_sharing_listens_on_network_with_key_and_stays_loaded(self):
+        self.mgr.set_sharing(True, "aven-secret")
+        cmd = self.mgr.build_command()
+        self.assertEqual(cmd[cmd.index("--host") + 1], "0.0.0.0")
+        key_file = Path(cmd[cmd.index("--api-key-file") + 1])
+        self.assertEqual(key_file.read_text().strip(), "aven-secret")
+        self.assertEqual(stat.S_IMODE(key_file.stat().st_mode), 0o600)
+        self.assertNotIn("aven-secret", " ".join(cmd), "key must never appear on the command line")
+        self.mgr.ensure_running()
+        time.sleep(1.6)  # longer than idle_timeout
+        self.assertTrue(self.mgr.is_running(), "a shared brain must not auto-unload")
+        self.mgr.set_sharing(False)
+        self.assertFalse(self.mgr.is_running(), "turning sharing off restarts on loopback")
+        cmd = self.mgr.build_command()
+        self.assertEqual(cmd[cmd.index("--host") + 1], "127.0.0.1")
+        self.assertNotIn("--api-key-file", cmd)
+
     def test_missing_model(self):
         self.model.unlink()
         with self.assertRaises(LocalServerError):

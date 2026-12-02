@@ -82,7 +82,8 @@ class LlamaServerManager:
                  binary: Optional[Path] = None, arch: Optional[str] = None,
                  host: str = LOCAL_LLM_HOST, port: int = LOCAL_LLM_PORT,
                  watchdog_interval: float = WATCHDOG_INTERVAL,
-                 startup_timeout: float = STARTUP_TIMEOUT):
+                 startup_timeout: float = STARTUP_TIMEOUT,
+                 alias: str = ""):
         self.model_path = Path(model_path)
         self.context = context
         self.idle_timeout = idle_timeout
@@ -93,6 +94,10 @@ class LlamaServerManager:
         self.port = port
         self.watchdog_interval = watchdog_interval
         self.startup_timeout = startup_timeout
+        self.alias = alias           # model name other apps use in requests
+        # Share with other devices: listen on the network, require a key, never auto-unload
+        self.share = False
+        self.api_key = ""
 
         self._proc: Optional[subprocess.Popen] = None
         self._log_file = None
@@ -109,6 +114,10 @@ class LlamaServerManager:
     def base_url(self) -> str:
         return f"http://{self.host}:{self.port}/v1"
 
+    @property
+    def bind_host(self) -> str:
+        return "0.0.0.0" if self.share else self.host
+
     def is_running(self) -> bool:
         with self._lock:
             return self._proc is not None and self._proc.poll() is None
@@ -123,12 +132,19 @@ class LlamaServerManager:
     def set_idle_timeout(self, seconds: float) -> None:
         self.idle_timeout = max(30.0, float(seconds))
 
-    def set_model(self, model_path: Path, context: int) -> None:
+    def set_model(self, model_path: Path, context: int, alias: str = "") -> None:
         """Switch models; a running server is stopped and restarts lazily."""
         with self._lock:
-            if Path(model_path) != self.model_path or context != self.context:
+            if Path(model_path) != self.model_path or context != self.context or alias != self.alias:
                 self.stop()
-                self.model_path, self.context = Path(model_path), context
+                self.model_path, self.context, self.alias = Path(model_path), context, alias
+
+    def set_sharing(self, share: bool, api_key: str = "") -> None:
+        """Serve other devices on the network (restarts the server if this changes)."""
+        with self._lock:
+            if bool(share) != self.share or (share and api_key != self.api_key):
+                self.stop()
+            self.share, self.api_key = bool(share), api_key
 
     # ── Lifecycle ──
 
@@ -136,17 +152,28 @@ class LlamaServerManager:
         cmd = [
             str(self._binary or find_server_binary(self.arch)),
             "--model", str(self.model_path),
-            "--host", self.host,
+            "--host", self.bind_host,
             "--port", str(self.port),
             "--ctx-size", str(self.context),
             "--jinja",                       # chat templates with tool calling
             "--reasoning-budget", "0",       # no hidden "thinking": voice answers must be quick
         ]
+        if self.alias:
+            cmd += ["--alias", self.alias]
+        if self.share and self.api_key:
+            cmd += ["--api-key-file", str(self._key_file())]  # a file, so the key never shows in logs or `ps`
         if self.arch == "arm64":
             cmd += ["--n-gpu-layers", "99"]  # all layers on the Metal GPU
         else:
             cmd += ["--n-gpu-layers", "0", "--threads", str(max(1, (os.cpu_count() or 4) // 2))]
         return cmd
+
+    def _key_file(self) -> Path:
+        path = logs_dir().parent / "local_api_key"
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(self.api_key + "\n")
+        return path
 
     def ensure_running(self, on_status: Optional[StatusCallback] = None) -> str:
         """Start llama-server if needed and block until healthy. Returns base_url."""
@@ -200,10 +227,10 @@ class LlamaServerManager:
         self.stop()
 
     def _start(self) -> None:
-        if self.preferred_port and _port_free(self.host, self.preferred_port):
+        if self.preferred_port and _port_free(self.bind_host, self.preferred_port):
             self.port = self.preferred_port
         else:
-            self.port = _any_free_port(self.host)  # 8080 taken by another app
+            self.port = _any_free_port(self.bind_host)  # 8080 taken by another app
         cmd = self.build_command()
         log.info("Starting llama-server: %s", " ".join(cmd))
         self._log_file = open(logs_dir() / "llama-server.log", "ab")
@@ -260,6 +287,6 @@ class LlamaServerManager:
                 if not self.is_running():
                     continue
                 idle = time.monotonic() - self._last_used
-                if self._in_flight == 0 and idle >= self.idle_timeout:
+                if self._in_flight == 0 and idle >= self.idle_timeout and not self.share:
                     log.info("Unloading offline brain after %.0fs idle", idle)
                     self.stop()
