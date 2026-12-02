@@ -56,7 +56,7 @@
     else if (engineState === "ready" && brain) {
       text = brain.pill;
       pill.classList.add(text === "Online" ? "online" : text === "Offline Ready" ? "offline" : "basic");
-    } else if (engineState === "off") text = "Setting up";
+    } else if (engineState === "off" || engineState === "downloading") text = "Setting up";
     $("#pill-text").textContent = text;
   }
 
@@ -93,6 +93,10 @@
         if (e.state === "starting") {
           $("#orb-label").textContent = "Starting up";
           $("#reply").textContent = "Getting ready… the first start can take a minute.";
+        } else if (e.state === "downloading") {
+          $("#orb-label").textContent = "First-time setup";
+          $("#reply").textContent = e.message;
+          if (view === "onboarding" && obStep === 3 && !heardSomething) $("#test-status").textContent = e.message;
         } else if (e.state === "ready") {
           $("#reply").innerHTML = "Say “Hey Aven” or press <kbd>⌥</kbd> <kbd>Space</kbd>";
         } else if (e.state === "error") {

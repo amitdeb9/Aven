@@ -14,6 +14,7 @@ control your Mac, search the web, or just answer a question.
 ![macOS 13+](https://img.shields.io/badge/macOS-13%2B-000?logo=apple)
 ![Apple Silicon & Intel](https://img.shields.io/badge/Apple%20Silicon%20%26%20Intel-supported-444)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 <img src="docs/images/hero.png" alt="Aven: command panel, onboarding, AI brain settings and command list">
 
@@ -45,7 +46,8 @@ Get the latest installer from **[Releases](https://github.com/amitdeb9/jarvis/re
 Not sure? Apple menu  → **About This Mac** → look for “Chip: Apple M…” (Apple Silicon) or “Processor: Intel”.
 
 1. Open the `.dmg` and drag **Aven** into **Applications**.
-2. Launch Aven — it lives in the menu bar.
+2. Launch Aven — it lives in the **menu bar** (top-right of your screen). Click its icon for
+   **Open Aven**, **Settings…**, mic mute and **Quit**.
 3. Follow the three setup steps: allow access → choose a brain → say hello.
 
 > [!NOTE]
@@ -164,6 +166,11 @@ installers and attaches them to the GitHub release. To sign and notarize, add th
 - [ ] Progress indicator while the speech model downloads on first launch
 - [ ] Voice lock (speaker enrollment) in the packaged app
 - [ ] Custom wake word and shortcut from Settings
+
+## 📄 License
+
+Aven is released under the [MIT License](LICENSE). Bundled components keep their own licenses
+(llama.cpp: MIT).
 
 ## 🙏 Built with
 

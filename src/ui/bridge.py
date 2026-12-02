@@ -93,6 +93,7 @@ class AvenUI:
         self._quit_callback: Optional[Callable[[], None]] = None
         self._state_thread: Optional[threading.Thread] = None
         self.visible = True
+        self.engine_text = "Starting…"   # shown in the menu bar menu
 
     # ── Wiring ──
 
@@ -159,6 +160,17 @@ class AvenUI:
 
     def set_dnd_callback(self, callback) -> None:
         pass
+
+    def status_text(self) -> str:
+        if self._engine is None:
+            return self.engine_text
+        if not self._mic_on:
+            return "Microphone off"
+        return {"speaking": "Speaking", "thinking": "Thinking…", "listening": "Listening…"}.get(
+            orb_state(self._status, self._engine.voice.is_speaking.is_set(), True), "Ready — say “Hey Aven”")
+
+    def mic_on(self) -> bool:
+        return self._mic_on
 
     def toggle_mic(self) -> bool:
         if self._mic_callback:

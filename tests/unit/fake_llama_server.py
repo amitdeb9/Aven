@@ -3,6 +3,7 @@
 import argparse
 import http.server
 import json
+import socketserver
 import sys
 import time
 
@@ -42,5 +43,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
+class Server(http.server.HTTPServer):
+    def server_bind(self):
+        # HTTPServer.server_bind() calls socket.getfqdn(), which can hang for many
+        # seconds on CI runners with slow reverse DNS. The real llama-server doesn't.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = "localhost", self.server_address[1]
+
+
 print("fake llama-server", " ".join(sys.argv[1:]), flush=True)
-http.server.HTTPServer((args.host, args.port), Handler).serve_forever()
+Server((args.host, args.port), Handler).serve_forever()

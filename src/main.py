@@ -12,6 +12,7 @@ import multiprocessing
 import os
 import sys
 import threading
+from pathlib import Path
 
 if __package__ in (None, ""):  # `python src/main.py` and the PyInstaller entry script
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -53,6 +54,8 @@ def main() -> None:
             booted["started"] = True
 
         def run() -> None:
+            ready = threading.Event()
+            threading.Thread(target=watch_speech_model_download, args=(ready,), name="stt-download", daemon=True).start()
             try:
                 ui.emit("engine", state="starting")
                 from src.core.assistant_engine import Jarvis
@@ -60,12 +63,32 @@ def main() -> None:
                 engine = Jarvis(gui=ui)
                 ui.attach_engine(engine)
                 engine.start_services()
+                ready.set()
+                ui.engine_text = "Ready"
                 ui.emit("engine", state="ready", brain=api.brain_status())
             except Exception as e:
+                ready.set()
                 log.exception("Engine failed to start")
+                ui.engine_text = "Couldn’t start"
                 ui.emit("engine", state="error", message=str(e))
 
         threading.Thread(target=run, name="engine-boot", daemon=True).start()
+
+    def watch_speech_model_download(ready: threading.Event) -> None:
+        """First launch downloads the Whisper model (~480 MB): show how far along it is."""
+        hf_home = Path(os.environ.get("HF_HOME") or Path.home() / ".cache" / "huggingface")
+        cache = Path(os.environ.get("HF_HUB_CACHE") or hf_home / "hub")
+        while not ready.wait(1.0):
+            try:
+                sizes = [f.stat().st_size for f in cache.glob("models--Systran--faster-whisper-*/blobs/*.incomplete")]
+            except OSError:
+                continue
+            mb = max(sizes, default=0) / 1e6
+            if mb < 1:
+                continue
+            ui.engine_text = f"Downloading speech model ({mb:.0f} MB)"
+            ui.emit("engine", state="downloading",
+                    message=f"Downloading the speech model — {mb:.0f} MB of about 480 MB. This only happens once.")
 
     def activate_app() -> None:
         from AppKit import NSApp
@@ -79,9 +102,6 @@ def main() -> None:
     def hide_window() -> None:
         ui.visible = False
         window.hide()
-
-    def toggle_window() -> None:
-        hide_window() if ui.visible else show_window()
 
     def on_hotkey() -> None:
         show_window()
@@ -118,11 +138,12 @@ def main() -> None:
 
         NSApp.setActivationPolicy_(1)  # accessory: menu bar app, no Dock icon
         status_item.install({
-            "toggle": toggle_window,
             "show": show_window,
             "settings": lambda: (show_window(), ui.emit("navigate", view="settings")),
             "mic": ui.toggle_mic,
             "quit": lambda: quit_app(ui),
+            "status_text": ui.status_text,
+            "mic_on": ui.mic_on,
         })
         try:
             hotkey.GlobalHotkey(settings.get("hotkey", "option+space"), on_hotkey).register()
