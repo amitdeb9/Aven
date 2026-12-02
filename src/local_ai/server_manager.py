@@ -137,6 +137,7 @@ class LlamaServerManager:
             "--port", str(self.port),
             "--ctx-size", str(self.context),
             "--jinja",                       # chat templates with tool calling
+            "--reasoning-budget", "0",       # no hidden "thinking": voice answers must be quick
         ]
         if self.arch == "arm64":
             cmd += ["--n-gpu-layers", "99"]  # all layers on the Metal GPU

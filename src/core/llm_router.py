@@ -42,7 +42,9 @@ class LocalChatClient:
         self.chat = types.SimpleNamespace(completions=types.SimpleNamespace(create=self._create))
 
     def _create(self, model: str, messages: List[Dict[str, Any]], **kwargs) -> Any:
-        body = {"model": model, "messages": messages}
+        # Thinking models (Qwen 3.5, ...) would spend the whole budget reasoning silently
+        body = {"model": model, "messages": messages,
+                "chat_template_kwargs": {"enable_thinking": False}}
         for key in ("temperature", "max_tokens"):
             if kwargs.get(key) is not None:
                 body[key] = kwargs[key]

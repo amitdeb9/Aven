@@ -38,6 +38,7 @@ class HotkeyTests(unittest.TestCase):
             with self.assertRaises(hotkey.HotkeyError):
                 hotkey.parse_hotkey(bad)
 
+    @unittest.skipIf(os.environ.get("CI"), "needs a logged-in macOS GUI session")
     def test_register_and_conflict(self):
         first = hotkey.GlobalHotkey("control+option+cmd+9", lambda: None)
         first.register()

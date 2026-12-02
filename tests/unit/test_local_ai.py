@@ -246,6 +246,7 @@ class ServerManagerTests(unittest.TestCase):
         cmd = self.mgr.build_command()
         self.assertIn("--threads", cmd)
         self.assertEqual(cmd[cmd.index("--host") + 1], "127.0.0.1")
+        self.assertEqual(cmd[cmd.index("--reasoning-budget") + 1], "0")
 
     def test_missing_model(self):
         self.model.unlink()
