@@ -17,13 +17,10 @@ import urllib.request
 import urllib.error
 from typing import Optional, List, Dict, Any, Tuple
 
-logger = logging.getLogger("jarvis")
+logger = logging.getLogger("aven")
 
-try:
-    from dotenv import load_dotenv
-    load_dotenv()
-except ImportError:
-    pass
+from src import config as app_config
+app_config.load_environment()
 
 import warnings
 warnings.filterwarnings("ignore")
@@ -104,7 +101,7 @@ class LLMConfig:
 class LLMProvider:
     """
     Unified multi-provider client with automatic fallback.
-    Can be used everywhere in Jarvis:
+    Can be used everywhere in Aven:
       - Intent Parsing
       - General Conversation (AIEngine)
       - Computer Use & Screen Vision
@@ -165,7 +162,7 @@ class LLMProvider:
                 client = self._openai_client(
                     LLMConfig.OPENROUTER_BASE_URL,
                     LLMConfig.OPENROUTER_API_KEY,
-                    {"HTTP-Referer": "https://github.com/jarvis", "X-Title": "JARVIS macOS Agent"},
+                    {"HTTP-Referer": "https://github.com/amitdeb9/jarvis", "X-Title": "Aven macOS Assistant"},
                 )
                 if client:
                     return self._candidate("openrouter", client,
@@ -363,6 +360,8 @@ class LLMProvider:
             return ""
 
         for candidate in list(self.candidates):
+            if candidate.get("supports_vision") is False:
+                continue
             try:
                 text = self._vision_with(
                     candidate, prompt, image_bytes, system_prompt,
@@ -423,11 +422,13 @@ class LLMProvider:
         return ""
 
 
-# Singleton instance shared across Jarvis
+# Singleton instance shared across Aven
 _llm_instance: Optional[LLMProvider] = None
 
 def get_llm() -> LLMProvider:
+    """Shared provider; follows the routing mode and offline model in Aven settings."""
     global _llm_instance
     if _llm_instance is None:
-        _llm_instance = LLMProvider()
+        from src.core.llm_router import RoutedLLM
+        _llm_instance = RoutedLLM()
     return _llm_instance

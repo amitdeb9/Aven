@@ -16,9 +16,9 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
-from src.config import APP_NAME, VERSION, models_dir
+from src.config import APP_NAME, LOGGER_NAME, VERSION, models_dir
 
-log = logging.getLogger(f"{APP_NAME}.downloader")
+log = logging.getLogger(f"{LOGGER_NAME}.downloader")
 
 HF_BASE_URL = "https://huggingface.co"
 CHUNK_SIZE = 1024 * 1024

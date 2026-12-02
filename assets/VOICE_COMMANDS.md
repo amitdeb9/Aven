@@ -1,6 +1,6 @@
-# 🎙️ JARVIS Voice Commands Reference Guide
+# 🎙️ Aven Voice Commands Reference Guide
 
-All commands can be spoken directly (e.g. *"open VS Code"*) or preceded by your wake phrase (e.g. *"Jarvis, open VS Code"*).
+Start each command with the wake phrase (e.g. *"Hey Aven, open VS Code"*). Saying just *"Hey Aven"* gives you 8 seconds to say the command.
 
 ---
 
@@ -136,7 +136,7 @@ All commands can be spoken directly (e.g. *"open VS Code"*) or preceded by your 
 | `open my profile` / `open myself.json` | Opens `myself.json` (free-form profile file) in your default editor; edits are picked up instantly |
 | `remember that <fact>` / `don't forget that <fact>` | Commits custom facts, preferences, or secrets into persistent profile memory |
 | `clear my memory` / `forget everything` | Wipes personal profile facts and starts fresh |
-| `memo <text>` / `scratchpad <text>` | Instantly logs a timestamped memo directly to `~/Desktop/Jarvis_Scratchpad.txt` |
+| `memo <text>` / `scratchpad <text>` | Instantly logs a timestamped memo directly to `~/Desktop/Aven_Scratchpad.txt` |
 | `save clipboard to notes` / `note clipboard` | Copies active macOS clipboard content straight into your notes |
 | `clear clipboard` / `empty clipboard` | Wipes macOS clipboard content for privacy |
 | `convert 100 USD to INR` / `100 EUR to USD` | Offline instant currency converter (USD, EUR, GBP, INR, BDT, etc.) |
@@ -148,12 +148,12 @@ All commands can be spoken directly (e.g. *"open VS Code"*) or preceded by your 
 
 ## 🎤 Voice Recognition Troubleshooting
 
-Run the live mic tester to see exactly what Jarvis hears:
+Run the live mic tester to see exactly what Aven hears:
 
 ```bash
-./bin/python3 mic_test.py
+python3 scripts/mic_test.py
 ```
 
-- Jarvis uses **Silero neural VAD**: background noise and fans are ignored, and quiet voices are boosted automatically.
-- You can pause mid-sentence ("open … YouTube"). Jarvis waits up to 6s for the rest.
+- Aven uses **Silero neural VAD**: background noise and fans are ignored, and quiet voices are boosted automatically.
+- You can pause mid-sentence ("open … YouTube"). Aven waits up to 6s for the rest.
 - Tuning (in `.env`): `END_SILENCE_SECONDS=1.0` (raise it if you get cut off), `VAD_START_PROB=0.5` (lower it if soft speech is missed).

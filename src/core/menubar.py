@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 ╔══════════════════════════════════════════════════════════════╗
-║   JARVIS MENU BAR — macOS Status Bar App (rumps)            ║
+║   AVEN MENU BAR — macOS Status Bar App (rumps)              ║
 ║   Thread-safe background daemon with mic toggle, call mute,  ║
 ║   live agent status, quick actions, & settings.              ║
 ╚══════════════════════════════════════════════════════════════╝
@@ -28,7 +28,7 @@ try:
 except ImportError:
     PYOBJC_AVAILABLE = False
 
-logger = logging.getLogger("jarvis")
+logger = logging.getLogger("aven")
 
 
 def _run_on_main(func: Callable, *args, **kwargs):
@@ -119,7 +119,7 @@ class JarvisMenuBar:
 
         # Build AppKit status bar application
         self.app = rumps.App(
-            "Jarvis",
+            "Aven",
             title="🤖",
             quit_button=None,  # Custom clean quit handler
         )
@@ -156,13 +156,13 @@ class JarvisMenuBar:
         # ── Settings Submenu ──────────────────────────────────
         self._settings_menu = rumps.MenuItem("⚙️ Settings")
         self._notif_toggle_item = rumps.MenuItem("🔔 Notifications: ON", callback=self._on_toggle_notifications)
-        self._about_item = rumps.MenuItem("ℹ️ About Jarvis", callback=self._on_about)
+        self._about_item = rumps.MenuItem("ℹ️ About Aven", callback=self._on_about)
 
         self._settings_menu.add(self._notif_toggle_item)
         self._settings_menu.add(self._about_item)
 
         # ── Quit Item ─────────────────────────────────────────
-        self._quit_item = rumps.MenuItem("🛑 Quit Jarvis", callback=self._on_quit)
+        self._quit_item = rumps.MenuItem("🛑 Quit Aven", callback=self._on_quit)
 
         # Assemble menu
         self.app.menu = [
@@ -234,8 +234,8 @@ class JarvisMenuBar:
         # Native macOS notification for notable Jarvis speech responses
         if src == "JARVIS" and self._notifications_enabled and len(message) > 8:
             # Don't pop notifications for internal initialization or mic notifications
-            if not message.startswith("Microphone ") and not message.startswith("Jarvis v5.0"):
-                self._notify("Jarvis", message)
+            if not message.startswith("Microphone ") and not message.startswith("Aven online"):
+                self._notify("Aven", message)
 
     def set_agent_status(self, agent_name: str, online: bool):
         """Update live status of any registered Jarvis agent in the Agents submenu."""
@@ -320,7 +320,7 @@ class JarvisMenuBar:
             except Exception as e:
                 logger.error(f"Mute calls callback error: {e}")
         else:
-            self._notify("Jarvis", "Call muting is ready when Discord or calls are active.")
+            self._notify("Aven", "Call muting is ready when Discord or calls are active.")
 
     def _on_status_clicked(self, sender):
         """Show quick status summary alert."""
@@ -331,9 +331,9 @@ class JarvisMenuBar:
             f"Time: {datetime.now().strftime('%I:%M:%S %p')}"
         )
         try:
-            rumps.alert(title="🤖 Jarvis Status", message=info)
+            rumps.alert(title="🤖 Aven Status", message=info)
         except Exception:
-            self._notify("Jarvis Status", info)
+            self._notify("Aven Status", info)
 
     def _on_quick_screenshot(self, sender):
         """Take screenshot action."""
@@ -357,7 +357,7 @@ class JarvisMenuBar:
         if self._dnd_callback:
             try:
                 self._dnd_callback(5)
-                self._notify("Do Not Disturb", "Jarvis message notifications quiet for 5 minutes.")
+                self._notify("Do Not Disturb", "Aven message notifications quiet for 5 minutes.")
             except Exception as e:
                 logger.error(f"DND callback error: {e}")
         else:
@@ -390,7 +390,7 @@ class JarvisMenuBar:
     def _make_agent_click_handler(self, key: str):
         """Return an alert callback detailing the clicked agent."""
         def _handler(sender):
-            label, desc = self.AGENT_INFO.get(key, (key, "Jarvis component"))
+            label, desc = self.AGENT_INFO.get(key, (key, "Aven component"))
             status_text = "Online ✅" if "✅" in getattr(sender, "title", "") else "Offline ❌"
             msg = f"{label}\n\nStatus: {status_text}\n\nPurpose:\n{desc}"
             try:
@@ -404,12 +404,12 @@ class JarvisMenuBar:
         self._notifications_enabled = not self._notifications_enabled
         state_str = "ON" if self._notifications_enabled else "OFF"
         sender.title = f"🔔 Notifications: {state_str}"
-        self._notify("Notifications", f"Jarvis macOS notifications are now {state_str}.")
+        self._notify("Notifications", f"Aven macOS notifications are now {state_str}.")
 
     def _on_about(self, sender):
         """Show about dialog."""
         msg = (
-            "JARVIS v5.0 — Autonomous Desktop Voice AI\n\n"
+            "Aven — Autonomous Desktop Voice AI\n\n"
             "Features:\n"
             "• Natural Conversational Brain with Active Session Memory\n"
             "• Discord Voice, Channels & WhatsApp/TG/Meet Calls\n"
@@ -418,9 +418,9 @@ class JarvisMenuBar:
             "• macOS Status Bar Companion"
         )
         try:
-            rumps.alert(title="About Jarvis", message=msg)
+            rumps.alert(title="About Aven", message=msg)
         except Exception:
-            self._notify("About Jarvis", "Jarvis v5.0 — Autonomous Desktop Voice AI")
+            self._notify("About Aven", "Aven — Autonomous Desktop Voice AI")
 
     def _on_quit(self, sender=None):
         """Cleanly stop application and guarantee complete process termination."""

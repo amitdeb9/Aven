@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """
-JARVIS mic test — see exactly what Jarvis hears, live.
+Aven mic test — see exactly what Aven hears, live.
 
-    ./bin/python3 mic_test.py
+    python3 scripts/mic_test.py
 
 Speak commands normally. For each one you'll see the transcription, how long
-speech-to-text took, and which action Jarvis would run. Ctrl+C to stop.
+speech-to-text took, and which action Aven would run. Ctrl+C to stop.
 """
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+
 import sys
 import time
 import threading
@@ -14,7 +17,7 @@ import threading
 import numpy as np
 import pyaudio
 
-from jarvis import Config, VoiceEngine, UtteranceSegmenter, IntentParser
+from src.core.assistant_engine import Config, VoiceEngine, UtteranceSegmenter, IntentParser
 
 
 def main():

@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Fallback chain checks for LLMProvider (no network)."""
 
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+
 import types
 
-from llm_provider import LLMProvider
+from src.core.llm_provider import LLMProvider
 
 
 class FakeCompletions:

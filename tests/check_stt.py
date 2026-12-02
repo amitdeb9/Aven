@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Self-check for voice-engine STT routing. Run: ./bin/python3 stt_check.py"""
+"""Self-check for voice-engine STT routing. Run: python3 tests/check_stt.py"""
+
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
 
 import numpy as np
-import jarvis
+from src.core import assistant_engine as jarvis
 
 
 class FakeWhisper:
@@ -33,8 +36,8 @@ audio = np.zeros(16000, dtype=np.int16).tobytes()
 
 # Google succeeds → Whisper never runs
 calls = []
-v = make_engine(lambda b: (calls.append(1), "jarvis open youtube")[1])
-assert v.transcribe(audio) == "jarvis open youtube"
+v = make_engine(lambda b: (calls.append(1), "hey aven open youtube")[1])
+assert v.transcribe(audio) == "hey aven open youtube"
 assert len(calls) == 1 and v.whisper.calls == 0
 
 # Google fails → Whisper fallback + 60s cooldown skips Google next time

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 ╔══════════════════════════════════════════════════════════════╗
-║       JARVIS MAC PRO v5.0 — OpenClaw Voice Agent            ║
+║       AVEN — macOS Voice Assistant Engine (was Jarvis 5.0)  ║
 ║  Computer Use | Shell Exec | File Ops | Web Agent           ║
 ║  Task Automation | Heartbeat Scheduler | Full Voice Control  ║
 ╚══════════════════════════════════════════════════════════════╝
@@ -62,8 +62,11 @@ try:
 except ImportError:
     sr = None
 
+from src import config as app_config
+app_config.load_environment()
+
 try:
-    from llm_provider import get_llm
+    from src.core.llm_provider import get_llm
 except ImportError:
     get_llm = None
 
@@ -79,12 +82,6 @@ try:
 except ImportError:
     _MISSING.append("rapidfuzz")
     fuzz = None
-
-try:
-    from dotenv import load_dotenv
-    load_dotenv()
-except ImportError:
-    _MISSING.append("python-dotenv")
 
 try:
     import pyautogui
@@ -121,7 +118,7 @@ if _MISSING:
     print(f"{Fore.YELLOW}⚠️  Missing packages: {', '.join(_MISSING)}{Style.RESET_ALL}")
     if any(p in _MISSING for p in ["numpy", "pyaudio", "faster-whisper"]):
         print(f"\n{Fore.RED}CRITICAL packages missing. Run:{Style.RESET_ALL}")
-        print("pip install numpy pyaudio faster-whisper google-generativeai rapidfuzz pyautogui Pillow python-dotenv colorama")
+        print("pip install numpy pyaudio faster-whisper google-generativeai rapidfuzz pyautogui Pillow colorama")
         sys.exit(1)
     print()
 
@@ -130,41 +127,41 @@ if _MISSING:
 # ══════════════════════════════════════════════════════════════
 
 try:
-    from agents.computer_use import ComputerUseAgent, TaskResult as CUATaskResult
+    from src.agents.computer_use import ComputerUseAgent, TaskResult as CUATaskResult
 except ImportError:
     ComputerUseAgent = None
     CUATaskResult = None
 
 try:
-    from agents.shell_executor import ShellExecutor, CommandSafety
+    from src.agents.shell_executor import ShellExecutor, CommandSafety
 except ImportError:
     ShellExecutor = None
     CommandSafety = None
 
 try:
-    from agents.file_manager import FileManager
+    from src.agents.file_manager import FileManager
 except ImportError:
     FileManager = None
 
 try:
-    from agents.web_agent import WebAgent
+    from src.agents.web_agent import WebAgent
 except ImportError:
     WebAgent = None
 
 try:
-    from agents.discord_comms_agent import DiscordAndCallAgent
+    from src.agents.discord_comms_agent import DiscordAndCallAgent
 except ImportError:
     DiscordAndCallAgent = None
 
 try:
-    from automation.scheduler import HeartbeatScheduler, TaskStore, ScheduledTask
+    from src.automation.scheduler import HeartbeatScheduler, TaskStore, ScheduledTask
 except ImportError:
     HeartbeatScheduler = None
     TaskStore = None
     ScheduledTask = None
 
 try:
-    from menubar import JarvisMenuBar, RUMPS_AVAILABLE
+    from src.core.menubar import JarvisMenuBar, RUMPS_AVAILABLE
 except ImportError:
     JarvisMenuBar = None
     RUMPS_AVAILABLE = False
@@ -175,13 +172,12 @@ except ImportError:
 # ══════════════════════════════════════════════════════════════
 
 class Config:
-    # Wake words
-    WAKE_PHRASE = "jarvis"
-    WAKE_ALTERNATIVES = [
-        "jarvish", "jarves", "jarv", "jarbis", "javis",
-        "jervis", "harvey", "jarvice", "service", "values",
-        "job is", "job ish", "practice", "travis", "davids",
-    ]
+    # Wake word: "Hey Aven". STT mishearings are normalised to "hey aven" in
+    # VoiceEngine._fix_common_errors; these extra spellings count on their own.
+    WAKE_PHRASE = app_config.WAKE_WORD.split()[-1]          # "aven"
+    WAKE_ALTERNATIVES = ["avin", "aiven", "aaven", "ayven"]
+    # Words that may introduce the name ("hey avon" → wake)
+    WAKE_PREFIXES = ("hey", "hi", "hay", "ok", "okay", "hello")
 
     # API
     _RAW_KEY = os.getenv("GEMINI_API_KEY", "").strip().strip('"').strip("'")
@@ -273,7 +269,7 @@ class Config:
         "desh":  ["open desh", "desh dashboard"],
         "sleep": ["sleep", "go to sleep", "close laptop", "ghuma", "laptop ghuma"],
         "lock":  ["lock laptop", "lock screen", "lock kor"],
-        "quit":  ["quit jarvis", "close jarvis", "jarvis bye", "jarvis exit"],
+        "quit":  ["quit aven", "close aven", "aven bye", "aven exit"],
     }
 
 
@@ -282,7 +278,7 @@ class Config:
 # ══════════════════════════════════════════════════════════════
 
 def _setup_logging() -> logging.Logger:
-    log = logging.getLogger("jarvis")
+    log = logging.getLogger("aven")
     log.setLevel(logging.INFO)
     if log.handlers:
         log.handlers.clear()
@@ -427,8 +423,8 @@ class ContactManager:
     }
     """
 
-    def __init__(self, filepath: str = "contacts.json"):
-        self.filepath = filepath
+    def __init__(self, filepath: Optional[str] = None):
+        self.filepath = filepath or str(app_config.user_data_path("contacts.json"))
         self.contacts: Dict = {}
         self._load()
 
@@ -532,7 +528,7 @@ class ScreenReader:
 
     def _take_screenshot(self) -> Optional[bytes]:
         try:
-            path = "/tmp/jarvis_screen.png"
+            path = "/tmp/aven_screen.png"
             subprocess.run(["screencapture", "-x", path], check=True, timeout=5)
             with open(path, "rb") as f:
                 return f.read()
@@ -749,8 +745,8 @@ class IntentParser:
         t_clean = re.sub(r'[^\w\s]', ' ', t)
         t_clean = re.sub(r'\s+', ' ', t_clean).strip()
 
-        # Strip wake words from command prefix ("jarvis open vs code" -> "open vs code")
-        for wake in ("jarvis", "jarves", "jarvish", "javis", "jervis", "service", "values", "job is", "practice", "travis", "davids"):
+        # Strip wake words from command prefix ("hey aven open vs code" -> "open vs code")
+        for wake in ("hey aven", "hi aven", "ok aven", "aven", "avin", "aiven"):
             if t_clean.startswith(f"{wake} "):
                 t_clean = t_clean[len(wake) + 1:].strip()
             elif t_clean == wake:
@@ -841,7 +837,7 @@ class IntentParser:
         if re.search(r'\b(?:read|what\s+s\s+on|what\s+is\s+on|check)\s+(?:my\s+|the\s+)?clipboard\b', t_clean) or t_clean == "clipboard":
             return Intent(action="clipboard", raw=text)
         if re.search(r'\d', t) and re.search(r'(?:\bplus\b|\bminus\b|\btimes\b|multiplied|divided|\bover\b|percent|%|\d\s*[x*/+\-]\s*\d)', t) and \
-                re.search(r'^(?:jarvis\s+)?(?:calculate|compute|what\s+is|what\s+s|whats|how\s+much\s+is|\d)', t_clean):
+                re.search(r'^(?:(?:hey\s+)?aven\s+)?(?:calculate|compute|what\s+is|what\s+s|whats|how\s+much\s+is|\d)', t_clean):
             return Intent(action="calculate", query=t, raw=text)
         if re.search(r'\b(?:tell\s+me\s+a\s+joke|joke|make\s+me\s+laugh|something\s+funny)\b', t_clean):
             return Intent(action="joke", raw=text)
@@ -877,7 +873,7 @@ class IntentParser:
         quit_match = re.search(r'^(?:quit|exit|force\s+close|terminate|kill)\s+(.+)', t_clean)
         if quit_match:
             target = quit_match.group(1).strip()
-            if target in ("jarvis", "yourself", "all"):
+            if target in ("aven", "yourself", "all"):
                 return Intent(action="quit", raw=text)
             return Intent(action="quit_app", app_name=target, query=target, raw=text)
 
@@ -885,7 +881,7 @@ class IntentParser:
         close_match = re.search(r'^(?:close)\s*(.*)', t_clean)
         if close_match:
             target = close_match.group(1).strip()
-            if target in ("jarvis", "yourself"):
+            if target in ("aven", "yourself"):
                 return Intent(action="quit", raw=text)
             if target in ("", "window", "this", "this window", "current window", "tab", "this tab", "app",
                           "the window", "the tab", "the app", "it", "this app", "current tab", "that", "that window"):
@@ -1180,7 +1176,7 @@ class IntentParser:
             return Intent(action="lock", raw=text)
         if any(w in t_clean for w in ("sleep", "go to sleep", "put laptop to sleep")):
             return Intent(action="sleep", raw=text)
-        if any(w in t_clean for w in ("quit", "close jarvis", "exit jarvis", "stop jarvis")):
+        if any(w in t_clean for w in ("quit", "close aven", "exit aven", "stop aven")):
             return Intent(action="quit", raw=text)
         if any(w in t_clean for w in ("what time", "current time", "tell me the time", "time is it", "what s the time", "what is the time")) or t_clean == "time":
             return Intent(action="time", raw=text)
@@ -1195,7 +1191,7 @@ class IntentParser:
 
         # ── 8. Terminal / Shell ──────────────────────────────
         if any(t_clean.startswith(w) for w in ("run ", "execute ", "terminal ", "command ")):
-            cmd = re.sub(r'^(?:jarvis\s+)?(?:please\s+)?(?:run|execute|terminal|command)\s+', '', t).strip()
+            cmd = re.sub(r'^(?:(?:hey\s+)?aven\s+)?(?:please\s+)?(?:run|execute|terminal|command)\s+', '', t).strip()
             return Intent(action="shell", query=cmd, raw=text)
         if t_clean in ("git status", "git log", "git branch", "git diff"):
             return Intent(action="shell", query=t_clean, raw=text)
@@ -1225,7 +1221,7 @@ class IntentParser:
 
         # ── 11. Files (with full path & content extraction) ──
         t_file = re.sub(
-            r'^(?:(?:jarvis|jarves|jarvish|javis|jervis|service|values|job\s+is|practice|travis|davids)\s+)?'
+            r'^(?:(?:hey\s+)?(?:aven|avin|aiven)\s+)?'
             r'(?:(?:please|can\s+you|could\s+you|would\s+you)\s+)?',
             '', t, flags=re.IGNORECASE
         ).strip()
@@ -1314,7 +1310,7 @@ class IntentParser:
 # ══════════════════════════════════════════════════════════════
 
 class AIEngine:
-    _HUMAN_SYSTEM = """You are Jarvis — not just a voice assistant, but Boss's most trusted AI companion.
+    _HUMAN_SYSTEM = """You are Aven — not just a voice assistant, but Boss's most trusted AI companion.
 You have genuine personality: curious, witty, warm, sometimes a bit sarcastic (in a friendly way), and deeply loyal.
 
 PERSONALITY:
@@ -1338,9 +1334,9 @@ CAPABILITIES YOU HAVE:
 - Search the web and answer questions
 - Remember our conversation history
 
-NEVER say "I'm just an AI" or "I don't have feelings". You are Jarvis. Act like it.
+NEVER say "I'm just an AI" or "I don't have feelings". You are Aven. Act like it.
 If Boss says something funny, laugh. If Boss seems stressed, acknowledge it.
-Speak as a confident, caring AI with actual personality — like JARVIS from Iron Man, but warmer."""
+Speak as a confident, caring AI with actual personality — warm, witty and sharp."""
 
     def __init__(self, memory: ConversationMemory, screen_reader: Optional['ScreenReader'] = None):
         self.memory  = memory
@@ -1410,7 +1406,7 @@ Speak as a confident, caring AI with actual personality — like JARVIS from Iro
         if "how are you" in p:
             return "Running smoothly at peak efficiency, Boss. How are you doing?"
         if any(w in p for w in ("who are you", "what is your name")):
-            return "I am Jarvis, your personal AI desktop assistant."
+            return "I am Aven, your personal AI desktop assistant."
         if any(w in p for w in ("what can you do", "help", "commands")):
             return "I can open apps like VS Code and Chrome, open websites like YouTube, search Google, control volume and brightness, run terminal commands, and manage files. Just tell me what you need, Boss."
         if any(w in p for w in ("thank", "thanks")):
@@ -1648,14 +1644,14 @@ class StreamingVAD:
 
 
 class VoiceEngine:
-    # Short vocabulary prompt: biases Whisper toward Jarvis words without making it
+    # Short vocabulary prompt: biases Whisper toward Aven words without making it
     # hallucinate whole command sentences on noise (long prompts cause that).
     _STT_PROMPT = (
-        "Jarvis, open VS Code, quit VS Code, close window, browser search, YouTube search, "
+        "Hey Aven, open VS Code, quit VS Code, close window, browser search, YouTube search, "
         "Facebook search, Google search, Chrome, Safari, WhatsApp, Telegram, Spotify, ChatGPT, "
         "screenshot, volume, brightness, timer, weather."
     )
-    _STT_HOTWORDS = "Jarvis VS Code YouTube Facebook Chrome WhatsApp Spotify ChatGPT browser search"
+    _STT_HOTWORDS = "Aven VS Code YouTube Facebook Chrome WhatsApp Spotify ChatGPT browser search"
     # Classic Whisper hallucinations produced on silence/noise
     _HALLUCINATIONS = {
         "you", "the", "a", "i", "so", "and", "but", "it", "um", "uh", "hmm", "oh",
@@ -1730,9 +1726,9 @@ class VoiceEngine:
         if not Config.VOICE_LOCK:
             return True
         if self._speaker_profile is None:
-            profile_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "voice_profile.npz")
+            profile_path = str(app_config.user_data_path("voice_profile/voice_profile.npz", legacy="voice_profile.npz"))
             if not os.path.exists(profile_path):
-                logger.warning("Voice lock ON but no voice_profile.npz — run enroll_voice.py. Allowing everyone.")
+                logger.warning("Voice lock ON but no voice profile — run voice enrollment. Allowing everyone.")
                 return True
             try:
                 import torch
@@ -1867,10 +1863,10 @@ class VoiceEngine:
             (r'\b(?:base\s*boot|b\s*is\s*good|ps\s*code|please\s*good|piece\s*code|base\s*code|bs\s*code|v\s*s\s*code|we\s*s\s*code|vis\s*code|v\s*code|this\s*code|onb\s*is\s*good)\b', 'vs code'),
             # YouTube
             (r'\b(?:you\s*two|you\s*too|you\s*tube|u\s*tube)\b', 'youtube'),
-            # Jarvis
-            (r'\b(?:job\s*is|job\s*ish|jar\s*wish|jar\s*vis|values|service|sarvis|charvis|harvey|jervis|zarvis|tarvis|javis|jaevis|jar\s*bes|travis|davids)\b', 'jarvis'),
-            (r'^practice\s+(?=(?:open|close|quit|search|play|run|click|read|create|delete|find|set|what|mute|unmute)\b)', 'jarvis '),
-            (r'^(?:jarvis\s+)?search\s+(?:in|on)\s+(youtube|facebook|google|browser)\s+open$', r'open \1'),
+            # Hey Aven ("hey evan", "hey avon", "hi haven", "heaven open ..." → "hey aven")
+            (r'\b(?:hey|hi|hay|ok|okay|hello)\s+(?:even|evan|avon|haven|heaven|oven|raven|maven|avin|aiven|eben|a\s+van|ave\s+n)\b', 'hey aven'),
+            (r'^(?:heaven|hey\s*ven|haven)\b', 'hey aven'),
+            (r'^(?:(?:hey\s+)?aven\s+)?search\s+(?:in|on)\s+(youtube|facebook|google|browser)\s+open$', r'open \1'),
             # Common apps & actions
             (r'\b(?:upen|opan|hoppen)\b', 'open'),
             (r'\b(?:cloase|cloz|cloes)\b', 'close'),
@@ -1904,7 +1900,7 @@ class VoiceEngine:
             (r'\b(?:goggle|gugal|googol)\b', 'google'),
             (r'\bmr\s+indian\s+(?:icarus|hector|hecarim|hiker|hack|actor|acker)\b', 'mr indian hacker'),
             (r'\b(?:open\s+youtube\s+and\s+)(?:chat\s+with|chat|that\'?s|thats)\b', 'open youtube and search'),
-            (r'^(?:jarvis\s+)?(?:that\'?s|thats|it\'?s|its|chat\s+with)\s+(.+?)\s+(?:in|on|been)\s+(youtube|facebook|google|browser)\b', r'search \1 on \2'),
+            (r'^(?:(?:hey\s+)?aven\s+)?(?:that\'?s|thats|it\'?s|its|chat\s+with)\s+(.+?)\s+(?:in|on|been)\s+(youtube|facebook|google|browser)\b', r'search \1 on \2'),
             (r'\b(?:share|shirt|church|surge|charge|such|short|sort|source|fetch|scratch)\s+(?:it\s+)?(?:on|in|for)\s+(google|youtube|facebook|browser|web|chrome)\b', r'search on \1'),
             (r'\b(?:share|shirt|church|surge|charge|such|short|sort|source|fetch|scratch)\s+(google|youtube|facebook|browser|web|chrome)\b', r'search \1'),
             (r'\b(google|youtube|facebook|browser|web|chrome)\s+(?:share|shirt|church|surge|charge|such|short|sort|source|fetch|scratch)\b', r'\1 search'),
@@ -1975,7 +1971,7 @@ class VoiceEngine:
                     if Config.TTS_ENGINE == "edge-tts" and self._edge_available():
                         tmp_file = os.path.join(
                             tempfile.gettempdir(),
-                            f"jarvis_tts_{os.getpid()}_{time.time_ns()}.mp3",
+                            f"aven_tts_{os.getpid()}_{time.time_ns()}.mp3",
                         )
                         try:
                             self._synthesize_edge(text, tmp_file)
@@ -2018,7 +2014,7 @@ class VoiceEngine:
             if Config.TTS_ENGINE == "edge-tts" and self._edge_available():
                 tmp_file = os.path.join(
                     tempfile.gettempdir(),
-                    f"jarvis_tts_{os.getpid()}_{time.time_ns()}.mp3",
+                    f"aven_tts_{os.getpid()}_{time.time_ns()}.mp3",
                 )
                 try:
                     self._synthesize_edge(text, tmp_file)
@@ -3403,11 +3399,9 @@ class PersonalMemory:
     Backed by a human-editable myself.json (free-form keys allowed). Loaded once at
     startup and reloaded automatically if the file is edited while Jarvis runs.
     """
-    FILE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "myself.json")
-
     def __init__(self, path: Optional[str] = None):
         self._lock = threading.Lock()
-        self.file_path = path or self.FILE_PATH
+        self.file_path = path or str(app_config.user_data_path("myself.json"))
         self._mtime = 0.0
         self._data = {"name": "", "facts": [], "preferences": {}}
         self._load()
@@ -3415,7 +3409,7 @@ class PersonalMemory:
     def _load(self):
         try:
             if not os.path.exists(self.file_path):
-                legacy = os.path.join(os.path.dirname(os.path.abspath(__file__)), "memory", "profile.json")
+                legacy = str(app_config.bundle_root() / "memory" / "profile.json")
                 if self.file_path != legacy and os.path.exists(legacy):
                     with open(legacy, "r", encoding="utf-8") as f:
                         self._data = json.load(f)
@@ -3513,7 +3507,6 @@ class PersonalMemory:
 
 class HumanDailyTools:
     """Manages everyday human productivity: Quick Notes, To-Dos, Timers, and Inspiration."""
-    DATA_PATH = "memory/daily_tools.json"
 
     _JOKES = [
         "Why do programmers prefer dark mode? Because light attracts bugs!",
@@ -3537,10 +3530,10 @@ class HumanDailyTools:
         self._active_timers: Dict[int, threading.Timer] = {}
         self._timer_counter = 0
         self._lock = threading.Lock()
+        self.DATA_PATH = str(app_config.user_data_path("memory/daily_tools.json"))
         self._init_file()
 
     def _init_file(self):
-        os.makedirs("memory", exist_ok=True)
         if not os.path.exists(self.DATA_PATH):
             try:
                 with open(self.DATA_PATH, "w", encoding="utf-8") as f:
@@ -3646,7 +3639,7 @@ class HumanDailyTools:
             if self.voice:
                 self.voice.speak(msg)
             try:
-                subprocess.run(["osascript", "-e", f'display notification "{msg}" with title "Jarvis Timer" sound name "Glass"'], check=False)
+                subprocess.run(["osascript", "-e", f'display notification "{msg}" with title "Aven Timer" sound name "Glass"'], check=False)
             except Exception:
                 pass
 
@@ -3747,12 +3740,12 @@ class HumanDailyTools:
             return f"Could not read clipboard: {e}, Boss."
 
     def append_desktop_memo(self, text: str) -> str:
-        """Append quick note or memo to ~/Desktop/Jarvis_Scratchpad.txt."""
+        """Append quick note or memo to ~/Desktop/Aven_Scratchpad.txt."""
         clean = text.strip()
         if not clean:
             return "What would you like me to add to your scratchpad, Boss?"
         try:
-            desk_file = os.path.expanduser("~/Desktop/Jarvis_Scratchpad.txt")
+            desk_file = os.path.expanduser("~/Desktop/Aven_Scratchpad.txt")
             ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             entry = f"[{ts}] {clean}\n"
             with open(desk_file, "a", encoding="utf-8") as f:
@@ -3854,7 +3847,7 @@ class JarvisGUI:
         if not tk:
             raise RuntimeError("tkinter not available")
         self.root = tk.Tk()
-        self.root.title("JARVIS v5.0 — OpenClaw Voice Agent")
+        self.root.title("Aven")
         self.root.geometry("460x700")
         self.root.configure(bg="#000000")
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -3927,7 +3920,7 @@ class JarvisGUI:
 
 def _clean_reminder_phrase(text: str) -> str:
     """Drop reminder filler so 'tell me to go outside later' → 'go outside'."""
-    text = re.sub(r'^(?:jarvis\s+)?(?:please\s+)?(?:tell me|remind me)(?:\s+(?:to|about))?\s*', '', text, flags=re.IGNORECASE)
+    text = re.sub(r'^(?:(?:hey\s+)?aven\s+)?(?:please\s+)?(?:tell me|remind me)(?:\s+(?:to|about))?\s*', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\b(?:later|from now)\b', ' ', text, flags=re.IGNORECASE)
     return re.sub(r'\s+', ' ', text).strip(' ,.')
 
@@ -4560,6 +4553,9 @@ class CommandProcessor:
     def _handle_quit(self):
         if self._ask_confirm("Should I shut down, Boss?"):
             self.voice.speak_sync("Goodbye Boss. It was a pleasure.")
+            llm = get_llm() if get_llm else None
+            if llm is not None and hasattr(llm, "shutdown"):
+                llm.shutdown()
             self.gui._on_close()
         else:
             self.voice.speak("Still here, Boss.")
@@ -4950,7 +4946,7 @@ class CommandProcessor:
 class Jarvis:
     def __init__(self):
         logger.info("=" * 70)
-        logger.info("JARVIS v5.0 — OpenClaw Voice Agent — Starting")
+        logger.info("Aven — Voice Assistant Engine — Starting")
         logger.info("=" * 70)
 
         # ── GUI: Menu Bar (preferred) or tkinter fallback ─────
@@ -5017,7 +5013,7 @@ class Jarvis:
 
         if TaskStore and HeartbeatScheduler:
             try:
-                task_store = TaskStore("tasks.json")
+                task_store = TaskStore(str(app_config.user_data_path("tasks.json")))
                 self.scheduler = HeartbeatScheduler(task_store)
                 self.scheduler.register_handler("reminder", self._on_reminder)
                 logger.info("⏰ Heartbeat Scheduler: ONLINE")
@@ -5073,7 +5069,10 @@ class Jarvis:
         agents_online = sum(1 for a in [self.computer_use, self.shell_exec,
                                          self.file_mgr, self.web_agent, self.scheduler,
                                          DiscordAndCallAgent, self.screen_reader, self.ai, self.voice] if a)
-        self.gui.log_message(f"Jarvis v5.0 Online — {agents_online} agents active", "JARVIS")
+        self.gui.log_message(f"Aven online — {agents_online} agents active", "JARVIS")
+        llm = get_llm() if get_llm else None
+        if llm is not None and hasattr(llm, "on_status"):
+            llm.on_status = lambda msg: self.gui.log_message(msg, "SYS")
         logger.info(f"✅ Initialization complete — {agents_online} agents online")
 
     # ── Menu Bar & Mic Callbacks ──────────────────────────────
@@ -5135,6 +5134,9 @@ class Jarvis:
         """Called when Quit is clicked in menu bar."""
         self.voice.speak_sync("Goodbye Boss.")
         logger.info("Shutdown from menu bar")
+        llm = get_llm() if get_llm else None
+        if llm is not None and hasattr(llm, "shutdown"):
+            llm.shutdown()  # never leave the offline brain running after Aven quits
 
     def _on_reminder(self, data: dict):
         """Callback when a scheduled reminder fires."""
@@ -5144,7 +5146,7 @@ class Jarvis:
         self.gui.log_message(f"⏰ {msg}", "JARVIS")
 
     def start(self):
-        logger.info("🚀 Jarvis starting")
+        logger.info("🚀 Aven starting")
         greeting = self._time_greeting()
         self.voice.speak(greeting)
         self.gui.log_message(greeting, "JARVIS")
@@ -5207,7 +5209,7 @@ class Jarvis:
                 # Only process or buffer if "Jarvis" was spoken (or within 8s after standalone "Jarvis")
                 in_followup = self.active_mode and (time.time() - self.active_since) <= 8.0
                 if not self._has_wake_word(text) and not in_followup:
-                    logger.info(f"🤫 Ignored (no 'Jarvis' wake word): '{text}'")
+                    logger.info(f"🤫 Ignored (no 'Hey Aven' wake word): '{text}'")
                     self.gui.set_status("IDLE")
                     continue
 
@@ -5245,7 +5247,7 @@ class Jarvis:
         try:
             muted_apps = DiscordAndCallAgent.auto_mute_all_active_calls()
             if muted_apps:
-                self.gui.log_message(f"🔇 Auto-muted {', '.join(muted_apps)} mic for Jarvis", "SYS")
+                self.gui.log_message(f"🔇 Auto-muted {', '.join(muted_apps)} mic for Aven", "SYS")
         except Exception as e:
             logger.debug(f"Auto-mute on wake error: {e}")
 
@@ -5262,7 +5264,7 @@ class Jarvis:
 
     def _is_incomplete(self, text: str) -> bool:
         words = re.sub(r'[^a-z0-9\' ]', ' ', text.lower()).split()
-        words = [w for w in words if w not in ("jarvis", "please", "um", "uh")]
+        words = [w for w in words if w not in (Config.WAKE_PHRASE, *Config.WAKE_PREFIXES, "please", "um", "uh")]
         if not words:
             return False
         last = words[-1]
@@ -5278,7 +5280,7 @@ class Jarvis:
         in_followup = self.active_mode and (time.time() - self.active_since) <= 8.0
 
         if not has_wake and not in_followup:
-            logger.info(f"🤫 Ignored (no 'Jarvis' wake word): '{text}'")
+            logger.info(f"🤫 Ignored (no 'Hey Aven' wake word): '{text}'")
             self.gui.set_status("IDLE")
             return
 
@@ -5303,33 +5305,31 @@ class Jarvis:
         self.processor.process(cmd or text)
         self.gui.set_status("IDLE")
 
-    def _has_wake_word(self, text: str) -> bool:
-        t = re.sub(r'[^a-z0-9 ]', ' ', text.lower())
-        tokens = [tok for tok in t.split() if tok]
+    @staticmethod
+    def _wake_token_at(tokens: List[str], i: int) -> bool:
+        """True if tokens[i] is the wake name ("aven", or a near miss right after "hey")."""
+        tok = tokens[i]
+        if tok == Config.WAKE_PHRASE or tok in Config.WAKE_ALTERNATIVES:
+            return True
+        after_prefix = i > 0 and tokens[i - 1] in Config.WAKE_PREFIXES
+        return bool(fuzz and after_prefix and 3 <= len(tok) <= 6
+                    and fuzz.ratio(tok, Config.WAKE_PHRASE) >= 75)
 
-        if Config.WAKE_PHRASE in tokens:
-            return True
-        aliases = {a.lower() for a in Config.WAKE_ALTERNATIVES}
-        if any(tok in aliases for tok in tokens):
-            return True
-        if fuzz:
-            for tok in tokens:
-                if 4 <= len(tok) <= 8 and fuzz.ratio(tok, "jarvis") >= 80:
-                    return True
-        return False
+    def _has_wake_word(self, text: str) -> bool:
+        tokens = re.sub(r'[^a-z0-9 ]', ' ', text.lower()).split()
+        return any(self._wake_token_at(tokens, i) for i in range(len(tokens)))
 
     def _strip_wake(self, text: str) -> str:
-        t = re.sub(r'[^a-z0-9.\-_ ]', ' ', text.lower())
-        aliases = {Config.WAKE_PHRASE, *[a.lower() for a in Config.WAKE_ALTERNATIVES]}
-        kept = []
-        for tok in t.split():
-            tok_clean = tok.strip(".-_")
-            if tok_clean in aliases:
-                continue
-            if fuzz and 4 <= len(tok_clean) <= 8 and fuzz.ratio(tok_clean, "jarvis") >= 80:
-                continue
-            kept.append(tok)
-        return " ".join(kept).strip()
+        """Remove "hey aven" (name plus its greeting) wherever it appears."""
+        raw = re.sub(r'[^a-z0-9.\-_ ]', ' ', text.lower()).split()
+        clean = [tok.strip(".-_") for tok in raw]
+        drop = set()
+        for i in range(len(clean)):
+            if self._wake_token_at(clean, i):
+                drop.add(i)
+                if i > 0 and clean[i - 1] in Config.WAKE_PREFIXES:
+                    drop.add(i - 1)
+        return " ".join(tok for i, tok in enumerate(raw) if i not in drop).strip()
 
     @staticmethod
     def _time_greeting() -> str:
@@ -5345,7 +5345,7 @@ class Jarvis:
 
 def main():
     print(f"{Fore.CYAN}{'═' * 65}")
-    print(f"{Fore.CYAN}     JARVIS v5.0 — OpenClaw Voice Agent")
+    print(f"{Fore.CYAN}     AVEN — Voice Assistant for macOS")
     print(f"{Fore.CYAN}     Computer Use | Shell | Files | Web | Automation")
     print(f"{Fore.CYAN}     Full Voice-Controlled Computer Agent")
     print(f"{Fore.CYAN}{'═' * 65}{Style.RESET_ALL}\n")
@@ -5355,7 +5355,7 @@ def main():
         print(f"{Fore.GREEN}🧠 ACTIVE AI BACKEND: {llm.active_provider.upper()} ({llm.chat_model}){Style.RESET_ALL}\n")
     else:
         print(f"{Fore.YELLOW}💡 AI MODE: Offline Fast Local Mode (instant desktop control & speech){Style.RESET_ALL}")
-        print(f"    To connect an LLM, configure AI_PROVIDER in .env (ollama, openrouter, google, huggingface, local)\n")
+        print(f"    To connect an LLM, add an API key in Aven settings (or download an offline brain)\n")
 
     print(f"{Fore.GREEN}🤖 AGENTS:{Style.RESET_ALL}")
     print(f"  🖥️  Computer Use  — See screen → Click/Type/Scroll (voice-controlled)")
@@ -5364,7 +5364,7 @@ def main():
     print(f"  🌐 Web Agent      — Browse, search, navigate web pages")
     print(f"  ⏰ Scheduler      — Reminders, recurring tasks, workflows")
     print()
-    print(f"{Fore.YELLOW}📋 contacts.json — add your contacts like this:")
+    print(f"{Fore.YELLOW}📋 {app_config.user_data_path('contacts.json')} — add your contacts like this:")
     print("""  {
     "rafi": {
       "phone": "+8801XXXXXXXXX",
@@ -5376,12 +5376,12 @@ def main():
     print(f"{Style.RESET_ALL}")
 
     print(f"{Fore.CYAN}🎤 VOICE COMMANDS:{Style.RESET_ALL}")
-    print(f"  'Jarvis, click the settings button'     → Computer Use")
-    print(f"  'Jarvis, run git status'                 → Shell Executor")
-    print(f"  'Jarvis, create a file called notes.txt' → File Manager")
-    print(f"  'Jarvis, search for AI news'             → Web Search")
-    print(f"  'Jarvis, remind me in 10 min to stretch' → Scheduler")
-    print(f"  'Jarvis, open chrome and go to gmail'    → Computer Use (multi-step)")
+    print(f"  'Hey Aven, click the settings button'     → Computer Use")
+    print(f"  'Hey Aven, run git status'                 → Shell Executor")
+    print(f"  'Hey Aven, create a file called notes.txt' → File Manager")
+    print(f"  'Hey Aven, search for AI news'             → Web Search")
+    print(f"  'Hey Aven, remind me in 10 min to stretch' → Scheduler")
+    print(f"  'Hey Aven, open chrome and go to gmail'    → Computer Use (multi-step)")
     print()
 
     try:

@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""Self-check for intent routing, memory, and prompt injection. Run: ./bin/python3 intent_memory_check.py"""
+"""Self-check for intent routing, memory, and prompt injection. Run: python3 tests/check_intent_memory.py"""
 
-import jarvis
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+
+from src.core import assistant_engine as jarvis
 
 p = jarvis.IntentParser.__new__(jarvis.IntentParser)
 
@@ -36,7 +39,7 @@ assert i.action == "close_window" and i.app_name == ""
 
 # Water acknowledgement vs reminder
 assert intent("i drank water").action == "water_done"
-assert intent("jarvis i drink water").action == "water_done"
+assert intent("hey aven i drink water").action == "water_done"
 assert intent("remind me in 10 minutes to drink water").action == "reminder"
 
 

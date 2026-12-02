@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""One-time voice enrollment for JARVIS voice lock.
-Run:  bin/python enroll_voice.py
-Reads the printed lines aloud, saves voice_profile.npz used by jarvis.py
+"""One-time voice enrollment for Aven voice lock.
+Run:  python3 -m src.core.voice_enroll
+Reads the printed lines aloud, saves voice_profile.npz used by the assistant engine
 to ignore everyone except you."""
 import os
 import sys
@@ -17,11 +17,14 @@ except ImportError:
 SAMPLE_RATE = 16000
 RECORD_SECONDS = 6
 ROUNDS = 3
-PROFILE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "voice_profile.npz")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from src.config import voice_profile_dir  # noqa: E402
+
+PROFILE_PATH = str(voice_profile_dir() / "voice_profile.npz")
 
 LINES = [
-    "Jarvis, open VS Code and search YouTube for my playlist.",
-    "What is the weather like today, Jarvis?",
+    "Hey Aven, open VS Code and search YouTube for my playlist.",
+    "What is the weather like today, Aven?",
     "Set a timer for ten minutes and remind me to drink water.",
 ]
 
@@ -39,7 +42,7 @@ def record(seconds: int) -> "np.ndarray":
 
 
 def main() -> None:
-    print("🎙️  Voice enrollment — speak naturally, like you talk to JARVIS.\n")
+    print("🎙️  Voice enrollment — speak naturally, like you talk to Aven.\n")
     embs = []
     for i, line in enumerate(LINES, 1):
         input(f"Round {i}/{ROUNDS}: press ENTER, then read: \"{line}\"\n")

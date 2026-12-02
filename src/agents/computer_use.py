@@ -25,7 +25,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Optional, List, Dict, Any, Tuple
 
-logger = logging.getLogger("jarvis")
+logger = logging.getLogger("aven")
 
 try:
     import pyautogui
@@ -34,12 +34,7 @@ try:
 except ImportError:
     pyautogui = None
 
-try:
-    from llm_provider import get_llm
-except ImportError:
-    import sys
-    sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from llm_provider import get_llm
+from src.core.llm_provider import get_llm
 
 try:
     from PIL import Image
@@ -168,7 +163,7 @@ RULES:
     def _take_screenshot(self) -> Optional[bytes]:
         """Capture screen, resized to match pyautogui coordinates."""
         try:
-            path = "/tmp/jarvis_cua_screen.png"
+            path = "/tmp/aven_cua_screen.png"
             subprocess.run(["screencapture", "-x", path], check=True, timeout=5)
 
             if PIL_AVAILABLE and self._screen_size[0] > 0:
@@ -427,7 +422,7 @@ RULES:
         without needing a Vision LLM round-trip.
         """
         g = goal.lower().strip()
-        g = re.sub(r'^(?:jarvis|please|can you|could you)\s+', '', g).strip()
+        g = re.sub(r'^(?:(?:hey\s+)?aven|please|can you|could you)\s+', '', g).strip()
 
         # 1. Direct typing ("type hello world", "write hello world")
         type_m = re.match(r'^(?:type|write|enter\s+text|input)\s+(.+)$', goal.strip(), flags=re.IGNORECASE)

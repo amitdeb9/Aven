@@ -24,10 +24,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Iterator, List, Optional
 
-from src.config import APP_NAME, LOCAL_LLM_HOST, LOCAL_LLM_PORT, logs_dir, resource_path
+from src.config import LOGGER_NAME, LOCAL_LLM_HOST, LOCAL_LLM_PORT, logs_dir, resource_path
 from src.local_ai.hardware import cpu_arch
 
-log = logging.getLogger(f"{APP_NAME}.llama")
+log = logging.getLogger(f"{LOGGER_NAME}.llama")
 
 DEFAULT_IDLE_TIMEOUT = 5 * 60
 STARTUP_TIMEOUT = 120.0

@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """TTS command-builder checks (no audio, no network)."""
 
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+
 import sys
 
-import jarvis
+from src.core import assistant_engine as jarvis
 
 
 def test_edge_command_builder():

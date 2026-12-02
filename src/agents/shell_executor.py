@@ -17,14 +17,9 @@ import threading
 from dataclasses import dataclass
 from typing import Optional, List, Tuple
 
-logger = logging.getLogger("jarvis")
+logger = logging.getLogger("aven")
 
-try:
-    from llm_provider import get_llm
-except ImportError:
-    import sys
-    sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from llm_provider import get_llm
+from src.core.llm_provider import get_llm
 
 
 # ══════════════════════════════════════════════════════════════

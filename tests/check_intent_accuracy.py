@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Intent accuracy corpus — realistic speech + garbled STT forms seen in logs.
-Run: ./bin/python3 intent_accuracy_check.py   (must stay >= 95%)
+Run: python3 tests/check_intent_accuracy.py   (must stay >= 95%)
 
 Each case: (utterance, expected rule-based action). Internal action names are
 canonical; aliases that the dispatcher handles identically are asserted as the
 action it actually returns (e.g. 'mute mic' -> discord_mute, 'motivate me' -> quote).
 """
 
-import jarvis
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+
+from src.core import assistant_engine as jarvis
 
 CASES = [
     # ── Apps & windows ──────────────────────────────────────
@@ -174,7 +177,7 @@ CASES = [
 
     # ── Garbled STT forms from real logs ────────────────────
     ("job is open youtube", "open_app"),
-    ("jarvis open vs code", "open_app"),
+    ("hey aven open vs code", "open_app"),
     ("cut discoard call", "cut_call"),
     ("leaf spot boys", "discord_leave_voice"),
     ("you two search lofi", "youtube_search"),

@@ -10,6 +10,7 @@ Set AVEN_HOME to redirect user data (used by tests and development).
 import json
 import logging
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -18,6 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 APP_NAME = "Aven"
+LOGGER_NAME = "aven"
 WAKE_WORD = "hey aven"
 BUNDLE_ID = "com.amitdeb9.aven"
 VERSION = "0.1.0"
@@ -41,6 +43,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "active_model": None,          # catalog model id, e.g. "qwen3.5-2b"
     "auto_unload_minutes": 5,
     "hotkey": "option+space",
+    "save_logs": False,            # diagnostic log file is opt-in (it contains what you said)
 }
 
 # Keys accepted from a legacy .env file when migrating to secrets.json
@@ -92,6 +95,21 @@ def logs_dir() -> Path:
     return app_support_dir() / "logs"
 
 
+def user_data_path(name: str, legacy: Optional[str] = None) -> Path:
+    """Writable per-user data file (tasks.json, contacts.json, ...).
+
+    In development, a file of the same name in the project folder (or `legacy`,
+    relative to it) is copied over once so existing data carries across.
+    """
+    path = app_support_dir() / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists() and not is_frozen():
+        old = bundle_root() / (legacy or name)
+        if old.is_file():
+            shutil.copy2(old, path)
+    return path
+
+
 def settings_path() -> Path:
     return app_support_dir() / "config.json"
 
@@ -110,7 +128,7 @@ def _read_json(path: Path) -> Dict[str, Any]:
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as e:
-        logging.getLogger(APP_NAME).warning("Could not read %s: %s", path.name, e)
+        logging.getLogger(LOGGER_NAME).warning("Could not read %s: %s", path.name, e)
         return {}
 
 
@@ -196,10 +214,44 @@ def import_env_file(env_path: Path) -> int:
         return imported
 
 
+_env_loaded = False
+
+
+def load_environment() -> None:
+    """Prepare os.environ for the engine and provider code (safe to call repeatedly).
+
+    Development builds still read non-secret tuning from the project's .env.
+    """
+    global _env_loaded
+    if _env_loaded:
+        return
+    _env_loaded = True
+    if not is_frozen():
+        try:
+            from dotenv import load_dotenv
+            load_dotenv(bundle_root() / ".env")
+        except ImportError:
+            pass
+    export_secrets_to_env()
+
+
+def export_secrets_to_env() -> None:
+    """Expose secrets.json keys as environment variables for the provider code.
+
+    In development, keys from the project's .env are imported once first.
+    Variables already set in the environment win.
+    """
+    if not is_frozen():
+        import_env_file(bundle_root() / ".env")
+    for key, value in load_secrets().items():
+        os.environ.setdefault(key, value)
+
+
 # ── Logging ────────────────────────────────────────────────
 
 def setup_logging(level: int = logging.INFO) -> logging.Logger:
-    logger = logging.getLogger(APP_NAME)
+    """Attach the rotating aven.log file handler (only call when save_logs is on)."""
+    logger = logging.getLogger(LOGGER_NAME)
     if not any(isinstance(h, RotatingFileHandler) for h in logger.handlers):
         handler = RotatingFileHandler(logs_dir() / "aven.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8")
         handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))

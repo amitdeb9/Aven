@@ -21,7 +21,7 @@ from dataclasses import dataclass, field, asdict
 from typing import Optional, List, Dict, Callable, Any
 from pathlib import Path
 
-logger = logging.getLogger("jarvis")
+logger = logging.getLogger("aven")
 
 
 # ══════════════════════════════════════════════════════════════

@@ -20,7 +20,7 @@ try:
 except ImportError:
     pyautogui = None
 
-logger = logging.getLogger("jarvis")
+logger = logging.getLogger("aven")
 
 
 class DiscordAndCallAgent:
@@ -254,7 +254,7 @@ class DiscordAndCallAgent:
             scan_h = min(wh, 200)
             scan_x = wx
             scan_y = wy + wh - scan_h
-            path = "/tmp/jarvis_discord_voice_panel.png"
+            path = "/tmp/aven_discord_voice_panel.png"
             r = subprocess.run(
                 ["screencapture", "-x", "-R", f"{scan_x},{scan_y},{scan_w},{scan_h}", path],
                 capture_output=True, timeout=2
@@ -333,7 +333,7 @@ class DiscordAndCallAgent:
             dx, dy = cls.DISCORD_MUTE_OFFSET
             cx = wx + dx
             cy = wy + wh - dy
-            path = "/tmp/jarvis_discord_mute_check.png"
+            path = "/tmp/aven_discord_mute_check.png"
             # Capture a tiny 24x24 region around the Mute icon using screencapture -R
             rect = f"{cx - 12},{cy - 12},24,24"
             r = subprocess.run(["screencapture", "-x", "-R", rect, path], capture_output=True, timeout=2)
@@ -570,7 +570,7 @@ class DiscordAndCallAgent:
         if not bounds or not pyautogui:
             return False
         wx, wy, ww, wh = bounds
-        path = f"/tmp/jarvis_call_{process_name}.png"
+        path = f"/tmp/aven_call_{process_name}.png"
         try:
             r = subprocess.run(
                 ["screencapture", "-x", "-R", f"{wx},{wy},{ww},{wh}", path],
@@ -687,7 +687,7 @@ class DiscordAndCallAgent:
 
     # ── Fast Window ID Lookup & Background Call Auto-Mute ─────
 
-    _WINID_BIN = "/tmp/jarvis_winid"
+    _WINID_BIN = "/tmp/aven_winid"
 
     @classmethod
     def _ensure_winid_helper(cls) -> bool:
@@ -718,7 +718,7 @@ int main(int argc, const char * argv[]) {
 }
 """
         try:
-            src_path = "/tmp/jarvis_winid.m"
+            src_path = "/tmp/aven_winid.m"
             with open(src_path, "w") as f:
                 f.write(src)
             subprocess.run(
@@ -757,7 +757,7 @@ int main(int argc, const char * argv[]) {
         if not info:
             return False, None
         wid, wx, wy, ww, wh = info
-        path = "/tmp/jarvis_discord_bg.png"
+        path = "/tmp/aven_discord_bg.png"
         try:
             r = subprocess.run(["screencapture", "-x", "-l", str(wid), path], capture_output=True, timeout=1.5)
             if r.returncode != 0 or not os.path.exists(path):
@@ -1015,7 +1015,7 @@ int main(int argc, const char * argv[]) {
 
     @classmethod
     def set_any_call_mute(cls, mute: bool, platform: str = "") -> Tuple[bool, str]:
-        """Explicit voice command handler for 'Jarvis mute mic' / 'Jarvis unmute mic' across all apps."""
+        """Explicit voice command handler for 'Hey Aven, mute mic' / 'Hey Aven, unmute mic' across all apps."""
         p = platform.lower().strip()
         if p in ("meet", "google meet"):
             return cls.set_google_meet_mute(mute)
