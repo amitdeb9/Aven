@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Generate assets/aven.icns and assets/menubarTemplate.png. Run: python3 scripts/make_icons.py"""
+import math
 import os
 import shutil
 import subprocess
@@ -11,6 +12,16 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ASSETS = os.path.join(ROOT, "assets")
 
 
+def sparkle(cx: float, cy: float, r: float, power: float = 2.6, n: int = 240):
+    """Four-point AI sparkle: an astroid-like star with smooth concave sides."""
+    pts = []
+    for i in range(n):
+        t = 2 * math.pi * i / n
+        c, s_ = math.cos(t), math.sin(t)
+        pts.append((cx + r * math.copysign(abs(c) ** power, c), cy + r * math.copysign(abs(s_) ** power, s_)))
+    return pts
+
+
 def app_icon(size: int = 1024) -> Image.Image:
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     pad = int(size * 0.1)
@@ -19,28 +30,33 @@ def app_icon(size: int = 1024) -> Image.Image:
     img.alpha_composite(bg)
     c = size / 2
     glow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    ImageDraw.Draw(glow).ellipse([c - size * .26, c - size * .26, c + size * .26, c + size * .26], fill=(0, 240, 255, 150))
-    img.alpha_composite(glow.filter(ImageFilter.GaussianBlur(size * 0.07)))
-    orb = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    d = ImageDraw.Draw(orb)
-    r = size * 0.2
-    for i in range(60, 0, -1):  # radial gradient: bright core to cyan rim
-        t = i / 60
-        col = (int(140 * (1 - t)), int(240 - 30 * t), 255, 255)
-        rr = r * t
-        d.ellipse([c - rr - size * .03 * (1 - t), c - rr - size * .03 * (1 - t), c + rr, c + rr], fill=col)
-    img.alpha_composite(orb)
+    ImageDraw.Draw(glow).ellipse([c - size * .24, c - size * .24, c + size * .24, c + size * .24], fill=(0, 240, 255, 120))
+    img.alpha_composite(glow.filter(ImageFilter.GaussianBlur(size * 0.08)))
+    # Gradient-filled sparkle: white-cyan core fading to electric cyan
+    grad = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(grad)
+    for i in range(80, 0, -1):
+        t = i / 80
+        gd.ellipse([c - size * .45 * t, c - size * .45 * t, c + size * .45 * t, c + size * .45 * t],
+                   fill=(int(40 + 200 * (1 - t)), int(235 + 20 * (1 - t)), 255, 255))
+    mask = Image.new("L", (size, size), 0)
+    md = ImageDraw.Draw(mask)
+    md.polygon(sparkle(c - size * .03, c + size * .03, size * .27), fill=255)
+    md.polygon(sparkle(c + size * .2, c - size * .2, size * .085), fill=255)
+    star = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    star.paste(grad, (0, 0), mask)
+    img.alpha_composite(star)
     return img
 
 
-def menubar_template(size: int = 36) -> Image.Image:
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+def menubar_template(size: int = 44) -> Image.Image:
+    """Black-on-transparent template image; macOS tints it for light/dark menu bars."""
+    big = size * 4  # draw large, then downsample for smooth edges
+    img = Image.new("RGBA", (big, big), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    w = max(2, size // 12)
-    d.ellipse([w, w, size - w - 1, size - w - 1], outline=(0, 0, 0, 255), width=w)
-    k = size * 0.3
-    d.ellipse([k, k, size - k - 1, size - k - 1], fill=(0, 0, 0, 255))
-    return img
+    d.polygon(sparkle(big * .44, big * .56, big * .42), fill=(0, 0, 0, 255))
+    d.polygon(sparkle(big * .8, big * .2, big * .16), fill=(0, 0, 0, 255))
+    return img.resize((size, size), Image.LANCZOS)
 
 
 def main() -> None:

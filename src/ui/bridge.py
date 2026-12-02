@@ -12,6 +12,7 @@ Attributes that start with "_" are hidden from pywebview's JS API on purpose.
 import json
 import logging
 import os
+import queue
 import re
 import threading
 import time
@@ -86,6 +87,12 @@ class AvenUI:
     def __init__(self):
         self._window = None
         self._loaded = threading.Event()
+        # evaluate_js blocks until the main thread runs it; calling it *from* the main
+        # thread (menu clicks) deadlocks the app. All page updates go through this queue.
+        self._outbox: "queue.Queue[str]" = queue.Queue()
+        self._latest_orb: Optional[str] = None
+        self._outbox_lock = threading.Lock()
+        threading.Thread(target=self._drain_outbox, name="ui-emit", daemon=True).start()
         self._status = "STARTING"
         self._mic_on = True
         self._engine = None
@@ -108,14 +115,31 @@ class AvenUI:
             self._state_thread.start()
 
     def emit(self, event_type: str, **payload: Any) -> None:
-        """Send an event to the page (safe from any thread; dropped before the page loads)."""
+        """Queue an event for the page. Never blocks, safe from any thread (incl. main)."""
         if not self._window or not self._loaded.is_set():
             return
         payload["type"] = event_type
-        try:
-            self._window.evaluate_js(f"window.avenEvent && window.avenEvent({json.dumps(payload)})")
-        except Exception:
-            log.debug("evaluate_js failed", exc_info=True)
+        script = f"window.avenEvent && window.avenEvent({json.dumps(payload)})"
+        if event_type == "orb":
+            with self._outbox_lock:  # only the newest orb frame matters
+                pending, self._latest_orb = self._latest_orb, script
+            if pending is None:
+                self._outbox.put("orb")
+        else:
+            self._outbox.put(script)
+
+    def _drain_outbox(self) -> None:
+        while True:
+            script = self._outbox.get()
+            if script == "orb":
+                with self._outbox_lock:
+                    script, self._latest_orb = self._latest_orb, None
+                if script is None:
+                    continue
+            try:
+                self._window.evaluate_js(script)
+            except Exception:
+                log.debug("evaluate_js failed", exc_info=True)
 
     def _push_state_loop(self) -> None:
         last = None

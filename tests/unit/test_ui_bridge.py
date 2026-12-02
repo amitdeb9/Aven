@@ -25,6 +25,36 @@ class FakeUI(bridge.AvenUI):
         self.events.append((event_type, payload))
 
 
+class EmitTests(unittest.TestCase):
+    def test_emit_never_blocks_and_coalesces_orb_frames(self):
+        import threading, time
+        gate = threading.Event()
+        calls = []
+
+        class SlowWindow:  # evaluate_js stuck, like the main thread being busy
+            def evaluate_js(self, script):
+                gate.wait(5)
+                calls.append(script)
+
+        ui = bridge.AvenUI()
+        ui._window = SlowWindow()
+        ui._loaded.set()
+        start = time.monotonic()
+        ui.emit("transcript", text="hi", source="user")
+        for i in range(50):
+            ui.emit("orb", state="idle", level=i / 100)
+        ui.emit("navigate", view="settings")
+        self.assertLess(time.monotonic() - start, 0.2, "emit must not wait for the page")
+        gate.set()
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and not any("navigate" in c for c in calls):
+            time.sleep(0.02)
+        orb_calls = [c for c in calls if '"orb"' in c]
+        self.assertTrue(any("navigate" in c for c in calls))
+        self.assertLessEqual(len(orb_calls), 2, "stale orb frames are dropped")
+        self.assertIn('"level": 0.49', orb_calls[-1])
+
+
 class BridgeTests(unittest.TestCase):
     def setUp(self):
         self.ui = FakeUI()

@@ -4,6 +4,7 @@ Must be created on the main thread while the Cocoa run loop (pywebview) runs.
 """
 
 import logging
+import threading
 from typing import Callable, Dict, Optional
 
 import objc
@@ -16,6 +17,13 @@ log = logging.getLogger(f"{LOGGER_NAME}.statusitem")
 
 _OPTION = 1 << 19   # NSEventModifierFlagOption
 _COMMAND = 1 << 20  # NSEventModifierFlagCommand
+
+
+def _run_action(name, action):
+    try:
+        action()
+    except Exception:
+        log.exception("Menu action %s failed", name)
 
 
 class _StatusTarget(NSObject):
@@ -34,10 +42,8 @@ class _StatusTarget(NSObject):
         name = str(sender.representedObject())
         action = self.actions.get(name)
         if action:
-            try:
-                action()
-            except Exception:
-                log.exception("Menu action %s failed", name)
+            # Off the main thread: actions may wait on the UI, which needs the main thread
+            threading.Thread(target=_run_action, args=(name, action), name=f"menu-{name}", daemon=True).start()
 
     def menuWillOpen_(self, menu):
         # Refresh the live lines every time the menu opens
