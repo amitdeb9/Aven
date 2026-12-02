@@ -171,6 +171,32 @@ class DownloaderTests(unittest.TestCase):
         self.assertEqual(d2.wait(10), downloader.DONE, d2.error)
         self.assertEqual((self.dir / "test.gguf").read_bytes(), PAYLOAD)
 
+    def test_double_click_then_pause_really_stops(self):
+        """Clicking Download twice while it connects must not start a second, unpausable download."""
+        from src.ui import bridge
+        _RangeHandler.throttle = 0.05
+        model, base, dest = {**self.model(), "min_ram_gb": 1}, self.base, self.dir
+        api = bridge.Api(bridge.AvenUI(), start_engine=lambda: None, open_settings=lambda p: None, hide_popover=lambda: None)
+        orig_find, orig_cls = bridge.hardware.find_model, bridge.downloader.ModelDownloader
+        bridge.hardware.find_model = lambda catalog, mid: model
+        bridge.downloader.ModelDownloader = lambda m, on_progress=None: orig_cls(m, dest, on_progress, base_url=base)
+        try:
+            for _ in range(3):
+                api.download_model("test", confirmed=True)
+            dl = api._downloads["test"]
+            self.assertEqual(dl.state, downloader.DOWNLOADING, "shows downloading straight away")
+            self.assertEqual(sum(t.name == "download-test" for t in threading.enumerate()), 1)
+            while dl.downloaded < 512 * 1024:
+                time.sleep(0.01)
+            api.pause_download("test")
+            self.assertEqual(dl.wait(10), downloader.PAUSED)
+            part = self.dir / "test.gguf.part"
+            size = part.stat().st_size
+            time.sleep(0.5)
+            self.assertEqual(part.stat().st_size, size, "file must stop growing after Pause")
+        finally:
+            bridge.hardware.find_model, bridge.downloader.ModelDownloader = orig_find, orig_cls
+
     def test_checksum_mismatch_removes_file(self):
         d = downloader.ModelDownloader(self.model(sha="0" * 64), self.dir, base_url=self.base)
         d.start()

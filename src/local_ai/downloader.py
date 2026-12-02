@@ -78,11 +78,19 @@ class ModelDownloader:
 
     # ── Public API ──
 
+    @property
+    def is_active(self) -> bool:
+        return bool(self._thread and self._thread.is_alive())
+
     def start(self) -> None:
-        if self.state == DONE or (self._thread and self._thread.is_alive()):
+        if self.state == DONE or self.is_active:
             return
         self._pause.clear()
         self.error = None
+        # Show "downloading" at once: while connecting the state used to stay idle, so a
+        # second click started a second, unpausable download into the same file
+        self.state = DOWNLOADING
+        self._emit()
         self._thread = threading.Thread(target=self._run, name=f"download-{self.model['id']}", daemon=True)
         self._thread.start()
 
@@ -187,6 +195,8 @@ class ModelDownloader:
         if existing:
             self._hash_existing(hasher, existing)
 
+        if self._pause.is_set():
+            raise _Paused()
         resp = self._open(existing)
         if resp is not None:
             with resp:

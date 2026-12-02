@@ -292,6 +292,7 @@ class Api:
         self._hw = hardware.detect()
         self._catalog = hardware.load_catalog()
         self._downloads: Dict[str, downloader.ModelDownloader] = {}
+        self._downloads_lock = threading.Lock()
         self._last_progress = 0.0
 
     # ── App ──
@@ -620,11 +621,12 @@ class Api:
         warning = hardware.ram_warning(model, self._hw)
         if warning and not confirmed:
             return {"ok": False, "confirm": warning}
-        dl = self._downloads.get(model_id)
-        if dl is None or dl.state in (downloader.ERROR, downloader.IDLE):
-            dl = downloader.ModelDownloader(model, on_progress=self._on_progress)
-            self._downloads[model_id] = dl
-        dl.start()
+        with self._downloads_lock:  # UI calls arrive on several threads at once
+            dl = self._downloads.get(model_id)
+            if dl is None or (not dl.is_active and dl.state in (downloader.ERROR, downloader.IDLE)):
+                dl = downloader.ModelDownloader(model, on_progress=self._on_progress)
+                self._downloads[model_id] = dl
+            dl.start()  # no-op while it's already running
         return {"ok": True}
 
     def pause_download(self, model_id: str) -> None:
