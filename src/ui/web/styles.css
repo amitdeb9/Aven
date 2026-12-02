@@ -195,6 +195,20 @@ select:focus, input:focus { border-color: var(--cyan); }
 .cmd q { quotes: "“" "”"; font-weight: 600; }
 .cmd small { margin-top: 2px; }
 
+/* ── Logs ── */
+.row-actions { display: flex; gap: 10px; margin-top: 4px; }
+.logs-tools { display: flex; gap: 6px; align-items: center; margin-bottom: 10px; }
+.logs-save { margin-left: auto; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); cursor: pointer; }
+.log-list {
+  flex: 1; min-height: 0; overflow-y: auto; border-radius: 12px; padding: 8px 10px;
+  background: rgba(0, 0, 0, .35); border: 1px solid var(--line);
+  font: 11px/1.55 "SF Mono", ui-monospace, Menlo, monospace; user-select: text; -webkit-user-select: text;
+}
+.log-list p { white-space: pre-wrap; word-break: break-word; color: #C9D1DE; }
+.log-list p.warning { color: var(--amber); }
+.log-list p.error, .log-list p.critical { color: var(--red); }
+.log-list .empty { color: var(--muted); font-family: -apple-system, sans-serif; }
+
 /* ── Modal & toast ── */
 .modal { position: fixed; inset: 0; background: rgba(5, 7, 11, .7); display: grid; place-items: center; padding: 24px; z-index: 10; }
 .modal-card { background: #141925; }

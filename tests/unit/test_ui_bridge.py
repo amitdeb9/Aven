@@ -103,6 +103,19 @@ class BridgeTests(unittest.TestCase):
     def test_use_model_requires_download(self):
         self.assertFalse(self.api.use_model("qwen3.5-2b")["ok"])
 
+    def test_log_buffer_incremental(self):
+        import logging
+        buf = bridge.LogBuffer(capacity=3)
+        logger = logging.getLogger("aven.test.buffer")
+        logger.addHandler(buf)
+        logger.setLevel(logging.INFO)
+        for i in range(5):
+            logger.info("line %d", i)
+        lines = buf.since(0)
+        self.assertEqual([l["text"][-6:] for l in lines], ["line 2", "line 3", "line 4"])
+        self.assertEqual(buf.since(lines[-1]["id"]), [])
+        logger.removeHandler(buf)
+
     def test_api_key_roundtrip(self):
         res = self.api.set_api_key("grok", "test-key-123")
         self.assertTrue(res["brain"]["keys"]["grok"])

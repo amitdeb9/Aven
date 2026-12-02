@@ -12,6 +12,7 @@ the first request and unloads after the idle timeout.
 
 import json
 import logging
+import threading
 import types
 import urllib.error
 import urllib.request
@@ -166,6 +167,20 @@ class RoutedLLM(LLMProvider):
     def _demote(self, candidate: Dict[str, Any]):
         super()._demote(candidate)
         self._reorder()
+
+    def prewarm(self) -> None:
+        """Begin loading the offline brain in the background (e.g. on "Hey Aven")."""
+        if not self.local_model or not self.manager or self.manager.is_running():
+            return
+        if not any(c["name"] == LOCAL_PROVIDER for c in self.candidates):
+            return
+
+        def warm():
+            try:
+                self.manager.ensure_running(self._status)
+            except Exception as e:
+                logger.warning("Offline brain prewarm failed: %s", e)
+        threading.Thread(target=warm, name="llama-prewarm", daemon=True).start()
 
     def shutdown(self) -> None:
         if self.manager:

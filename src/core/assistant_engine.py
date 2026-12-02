@@ -2408,7 +2408,10 @@ class ProactiveAssistant:
         self._last_proactive = now
         self._last_water_reminder = now
         self._last_mic_off_reminder = now
-        self._last_news_date = None
+        # Remembered on disk so relaunching Aven doesn't read the news again
+        self._news_state_path = str(app_config.user_data_path("memory/proactive.json"))
+        self._last_news_date = self._load_news_date()
+        self._started_at = time.time()
         self._tip_idx = 0
 
     def on_mic_toggle(self, mic_on: bool):
@@ -2502,10 +2505,26 @@ class ProactiveAssistant:
         if now - self.get_last_activity() >= Config.PROACTIVE_IDLE_THRESHOLD:
             self._say(random.choice(self._IDLE_MSGS))
 
+    NEWS_LAUNCH_GRACE = 180  # never talk over the user right after Aven starts
+
+    def _load_news_date(self) -> Optional[str]:
+        try:
+            with open(self._news_state_path, encoding="utf-8") as f:
+                return json.load(f).get("last_news_date")
+        except (OSError, ValueError):
+            return None
+
+    def _save_news_date(self, day: str) -> None:
+        try:
+            with open(self._news_state_path, "w", encoding="utf-8") as f:
+                json.dump({"last_news_date": day}, f)
+        except OSError as e:
+            logger.debug(f"Could not save news state: {e}")
+
     def _news_due(self) -> bool:
         """True once per calendar day, at/after NEWS_BRIEFING_TIME (HH:MM)."""
         today = datetime.now().strftime("%Y-%m-%d")
-        if self._last_news_date == today:
+        if self._last_news_date == today or time.time() - self._started_at < self.NEWS_LAUNCH_GRACE:
             return False
         try:
             hh, mm = map(int, Config.NEWS_BRIEFING_TIME.split(":"))
@@ -2514,6 +2533,7 @@ class ProactiveAssistant:
         now = datetime.now()
         if (now.hour, now.minute) >= (hh, mm):
             self._last_news_date = today
+            self._save_news_date(today)
             return True
         return False
 
@@ -5316,6 +5336,11 @@ class Jarvis:
             logger.info(f"🤫 Ignored (no 'Hey Aven' wake word): '{text}'")
             self.gui.set_status("IDLE")
             return
+
+        # Start loading the offline brain now, while the rest of the command is handled
+        llm = get_llm() if get_llm else None
+        if llm is not None and hasattr(llm, "prewarm"):
+            llm.prewarm()
 
         # Ensure active call mics (Discord, Telegram, WhatsApp, Google Meet) are muted before answering
         self._auto_mute_calls_if_needed(text)

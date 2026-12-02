@@ -130,3 +130,17 @@ ai.generate("where do I live?")
 assert "Dhaka" in ai._llm.system, ai._llm.system
 
 print("intent and memory checks passed")
+
+# Daily news briefing is remembered across restarts and never fires right after launch
+import time as _time
+pa = jarvis.ProactiveAssistant.__new__(jarvis.ProactiveAssistant)
+pa._news_state_path = tmp_path + ".news.json"
+pa._started_at = _time.time()
+pa._last_news_date = None
+assert not pa._news_due(), "no briefing during the launch grace period"
+pa._started_at -= pa.NEWS_LAUNCH_GRACE + 1
+jarvis.Config.NEWS_BRIEFING_TIME = "00:00"
+assert pa._news_due()
+assert pa._load_news_date() == pa._last_news_date
+assert not pa._news_due(), "only once per day"
+print("news briefing persistence checks passed")

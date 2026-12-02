@@ -14,6 +14,8 @@
   let heardSomething = false;
   let permTimer = null;
   let commands = [];
+  let logTimer = null;      // polls the Logs screen while it is open
+  let lastLogId = 0;
 
   const orb = new Orb($("#orb"));
   const orbTest = new Orb($("#orb-test"));
@@ -41,7 +43,9 @@
 
   function show(name) {
     view = name;
-    for (const v of ["panel", "onboarding", "settings"]) $(`#view-${v}`).classList.toggle("hidden", v !== name);
+    for (const v of ["panel", "onboarding", "settings", "logs"]) $(`#view-${v}`).classList.toggle("hidden", v !== name);
+    clearInterval(logTimer);
+    if (name === "logs") { refreshLogs(); logTimer = setInterval(refreshLogs, 1000); }
     $("#btn-settings").classList.toggle("hidden", name !== "panel");
     if (name === "settings") renderSettings();
     orb.resize();
@@ -114,7 +118,7 @@
         updateDownload(e);
         break;
       case "navigate":
-        if (e.view === "settings" && view !== "onboarding") show("settings");
+        if ((e.view === "settings" || e.view === "logs") && view !== "onboarding") show(e.view);
         break;
       case "notice":
         toast(e.text, 4000);
@@ -259,6 +263,33 @@
     await api.save_settings({ routing_mode: mode });
   };
   $("#btn-quit").onclick = () => api.quit();
+  $("#btn-logs").onclick = () => show("logs");
+
+  // ── Logs ──
+  async function refreshLogs() {
+    const res = await api.get_logs(lastLogId);
+    $("#logs-save").checked = res.save_logs;
+    if (!res.lines.length) {
+      if (!lastLogId) $("#log-list").innerHTML = `<p class="empty">Nothing logged yet.</p>`;
+      return;
+    }
+    const list = $("#log-list");
+    const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+    if (!lastLogId) list.innerHTML = "";
+    list.insertAdjacentHTML("beforeend", res.lines.map((l) => `<p class="${esc(l.level)}">${esc(l.text)}</p>`).join(""));
+    while (list.children.length > 1000) list.firstChild.remove();
+    lastLogId = res.lines[res.lines.length - 1].id;
+    if (atBottom) list.scrollTop = list.scrollHeight;
+  }
+  $("#logs-back").onclick = () => show("panel");
+  $("#logs-copy").onclick = async () => {
+    const text = $$("#log-list p").map((p) => p.textContent).join("\n");
+    try { await navigator.clipboard.writeText(text); toast("Logs copied"); }
+    catch { const r = document.createRange(); r.selectNodeContents($("#log-list")); getSelection().removeAllRanges(); getSelection().addRange(r); document.execCommand("copy"); toast("Logs copied"); }
+  };
+  $("#logs-clear").onclick = async () => { await api.clear_logs(); lastLogId = 0; $("#log-list").innerHTML = `<p class="empty">Cleared.</p>`; };
+  $("#logs-reveal").onclick = () => api.reveal_logs();
+  $("#logs-save").onchange = (e) => api.set_save_logs(e.target.checked);
 
   function progressText(d) {
     if (d.state === "verifying") return "Checking the download…";

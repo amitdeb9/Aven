@@ -11,11 +11,14 @@ Attributes that start with "_" are hidden from pywebview's JS API on purpose.
 
 import json
 import logging
+import logging.handlers
 import os
 import queue
 import re
+import subprocess
 import threading
 import time
+from collections import deque
 from typing import Any, Callable, Dict, List, Optional
 
 from src import config as app_config
@@ -57,6 +60,37 @@ def orb_state(status: str, speaking: bool, mic_on: bool) -> str:
     if status in _THINKING:
         return "thinking"
     return "idle"
+
+
+class LogBuffer(logging.Handler):
+    """Keeps the most recent log lines in memory for the in-app Logs screen."""
+
+    def __init__(self, capacity: int = 1000):
+        super().__init__(level=logging.INFO)
+        self._lines: deque = deque(maxlen=capacity)
+        self._next_id = 1
+        self._lock_buf = threading.Lock()
+        self.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%H:%M:%S"))
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            text = self.format(record)
+        except Exception:
+            return
+        with self._lock_buf:
+            self._lines.append({"id": self._next_id, "level": record.levelname.lower(), "text": text})
+            self._next_id += 1
+
+    def since(self, last_id: int = 0) -> List[Dict[str, Any]]:
+        with self._lock_buf:
+            return [line for line in self._lines if line["id"] > last_id]
+
+    def clear(self) -> None:
+        with self._lock_buf:
+            self._lines.clear()
+
+
+LOG_BUFFER = LogBuffer()
 
 
 def parse_commands(markdown: str) -> List[Dict[str, Any]]:
@@ -310,6 +344,31 @@ class Api:
         if {"routing_mode", "active_model", "auto_unload_minutes"} & updates.keys():
             self._reconfigure_brain(settings)
         return settings
+
+    # ── Logs ──
+
+    def get_logs(self, since_id: int = 0) -> Dict[str, Any]:
+        settings = app_config.load_settings()
+        return {"lines": LOG_BUFFER.since(int(since_id or 0)), "save_logs": bool(settings.get("save_logs")),
+                "file": str(app_config.logs_dir() / "aven.log")}
+
+    def clear_logs(self) -> None:
+        LOG_BUFFER.clear()
+
+    def set_save_logs(self, enabled: bool) -> bool:
+        app_config.save_settings({"save_logs": bool(enabled)})
+        logger = logging.getLogger(app_config.LOGGER_NAME)
+        if enabled:
+            app_config.setup_logging()
+        else:
+            for h in [h for h in logger.handlers if isinstance(h, logging.handlers.RotatingFileHandler)]:
+                logger.removeHandler(h)
+                h.close()
+        return bool(enabled)
+
+    def reveal_logs(self) -> None:
+        path = app_config.logs_dir() / "aven.log"
+        subprocess.run(["open", "-R", str(path)] if path.exists() else ["open", str(app_config.logs_dir())], check=False)
 
     def complete_onboarding(self) -> None:
         app_config.save_settings({"onboarding_complete": True})

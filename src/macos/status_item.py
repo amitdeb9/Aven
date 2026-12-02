@@ -72,7 +72,7 @@ def _menu_item(target, title: str, name: str, key: str = "", modifiers: int = _C
 
 
 def install(actions: Dict[str, Callable]) -> None:
-    """actions: show, settings, mic, quit (callables); status_text() -> str; mic_on() -> bool."""
+    """actions: show, settings, logs, mic, quit (callables); status_text() -> str; mic_on() -> bool."""
     global _target, _item
     target = _StatusTarget.alloc().initWithActions_(actions)
     item = NSStatusBar.systemStatusBar().statusItemWithLength_(NSVariableStatusItemLength)
@@ -97,6 +97,7 @@ def install(actions: Dict[str, Callable]) -> None:
     menu.addItem_(NSMenuItem.separatorItem())
     menu.addItem_(_menu_item(target, "Open Aven", "show", " ", _OPTION))   # shows ⌥Space
     menu.addItem_(_menu_item(target, "Settings…", "settings", ","))
+    menu.addItem_(_menu_item(target, "View Logs…", "logs", "l"))
     menu.addItem_(NSMenuItem.separatorItem())
     mic_line = _menu_item(target, "Mute Microphone", "mic")
     menu.addItem_(mic_line)

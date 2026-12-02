@@ -7,9 +7,11 @@ voice output) boots in the background so the window appears immediately.
 Run from source:  python3 -m src.main
 """
 
+import faulthandler
 import logging
 import multiprocessing
 import os
+import signal
 import sys
 import threading
 from pathlib import Path
@@ -26,6 +28,8 @@ PANEL_WIDTH, PANEL_HEIGHT = 400, 600
 
 def main() -> None:
     app_config.load_environment()
+    # `kill -USR1 <pid>` writes every thread's Python stack to the log (diagnosing hangs)
+    faulthandler.register(signal.SIGUSR1, all_threads=True)
     if app_config.is_frozen():
         # Bundled command-line tools (flac for Google speech-to-text)
         os.environ["PATH"] = f"{app_config.resource_path('bin/tools')}{os.pathsep}{os.environ.get('PATH', '')}"
@@ -41,7 +45,9 @@ def main() -> None:
     import webview
     from PyObjCTools import AppHelper
 
-    from src.ui.bridge import Api, AvenUI, apply_settings, quit_app
+    from src.ui.bridge import LOG_BUFFER, Api, AvenUI, apply_settings, quit_app
+
+    log.addHandler(LOG_BUFFER)  # in-app Logs screen (memory only)
 
     ui = AvenUI()
     boot_lock = threading.Lock()
@@ -63,6 +69,11 @@ def main() -> None:
                 engine = Jarvis(gui=ui)
                 ui.attach_engine(engine)
                 engine.start_services()
+                if os.environ.get("AVEN_SELFTEST_COMMANDS"):  # developer check: run typed commands
+                    for cmd in os.environ["AVEN_SELFTEST_COMMANDS"].split(";"):
+                        log.info("SELFTEST → %s", cmd)
+                        engine._handle_text(cmd.strip())
+                        log.info("SELFTEST ✓ %s", cmd)
                 ready.set()
                 ui.engine_text = "Ready"
                 ui.emit("engine", state="ready", brain=api.brain_status())
@@ -92,7 +103,12 @@ def main() -> None:
 
     def activate_app() -> None:
         from AppKit import NSApp
+        NSApp.setActivationPolicy_(0)  # regular: Aven shows in the Dock while its window is open
         NSApp.activateIgnoringOtherApps_(True)
+
+    def to_menu_bar_only() -> None:
+        from AppKit import NSApp
+        NSApp.setActivationPolicy_(1)  # accessory: menu bar only
 
     def show_window() -> None:
         ui.visible = True
@@ -102,6 +118,7 @@ def main() -> None:
     def hide_window() -> None:
         ui.visible = False
         window.hide()
+        AppHelper.callAfter(to_menu_bar_only)
 
     def on_hotkey() -> None:
         show_window()
@@ -136,10 +153,11 @@ def main() -> None:
         from AppKit import NSApp
         from src.macos import hotkey, status_item
 
-        NSApp.setActivationPolicy_(1)  # accessory: menu bar app, no Dock icon
+        NSApp.setActivationPolicy_(0)  # the panel opens at launch, so start with a Dock icon
         status_item.install({
             "show": show_window,
             "settings": lambda: (show_window(), ui.emit("navigate", view="settings")),
+            "logs": lambda: (show_window(), ui.emit("navigate", view="logs")),
             "mic": ui.toggle_mic,
             "quit": lambda: quit_app(ui),
             "status_text": ui.status_text,

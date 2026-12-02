@@ -140,7 +140,10 @@
           <option value="10">10 minutes</option><option value="30">30 minutes</option>
         </select>
       </label>
-      <button class="btn ghost danger" id="btn-quit">Quit Aven</button>
+      <div class="row-actions">
+        <button class="btn ghost" id="btn-logs">View logs</button>
+        <button class="btn ghost danger" id="btn-quit">Quit Aven</button>
+      </div>
     </section>
 
     <section class="tab-body hidden" data-tab="brain">
@@ -164,6 +167,24 @@
       <input id="cmd-search" class="search" type="search" placeholder="Search commands…">
       <div id="cmd-list"></div>
     </section>
+  </main>
+
+  <!-- ── Logs ── -->
+  <main id="view-logs" class="view hidden">
+    <div class="settings-head">
+      <button class="icon-btn" id="logs-back" aria-label="Back">
+        <svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>
+      </button>
+      <h2>Logs</h2>
+    </div>
+    <div class="logs-tools">
+      <button class="btn small" id="logs-copy">Copy</button>
+      <button class="btn small ghost" id="logs-clear">Clear</button>
+      <button class="btn small ghost" id="logs-reveal">Show file</button>
+      <label class="logs-save"><span>Save to file</span>
+        <span class="switch"><input type="checkbox" id="logs-save"><i></i></span></label>
+    </div>
+    <div id="log-list" class="log-list" aria-live="polite"></div>
   </main>
 
   <div id="modal" class="modal hidden" role="dialog" aria-modal="true">
