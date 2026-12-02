@@ -119,8 +119,8 @@ class AvenUI:
     """GUI adapter for the assistant engine; renders into the pywebview window."""
 
     def __init__(self):
-        self._window = None
-        self._loaded = threading.Event()
+        self._windows: Dict[str, Any] = {}          # "popover", "settings"
+        self._loaded: Dict[str, threading.Event] = {}
         # evaluate_js blocks until the main thread runs it; calling it *from* the main
         # thread (menu clicks) deadlocks the app. All page updates go through this queue.
         self._outbox: "queue.Queue[str]" = queue.Queue()
@@ -133,14 +133,16 @@ class AvenUI:
         self._mic_callback: Optional[Callable[[bool], None]] = None
         self._quit_callback: Optional[Callable[[], None]] = None
         self._state_thread: Optional[threading.Thread] = None
-        self.visible = True
+        self.visible = False                         # any Aven window on screen (drives orb updates)
         self.engine_text = "Starting…"   # shown in the menu bar menu
 
     # ── Wiring ──
 
-    def attach_window(self, window) -> None:
-        self._window = window
-        window.events.loaded += self._loaded.set
+    def attach_window(self, name: str, window) -> None:
+        loaded = threading.Event()
+        self._windows[name] = window
+        self._loaded[name] = loaded
+        window.events.loaded += loaded.set
 
     def attach_engine(self, engine) -> None:
         self._engine = engine
@@ -149,9 +151,7 @@ class AvenUI:
             self._state_thread.start()
 
     def emit(self, event_type: str, **payload: Any) -> None:
-        """Queue an event for the page. Never blocks, safe from any thread (incl. main)."""
-        if not self._window or not self._loaded.is_set():
-            return
+        """Queue an event for every Aven window. Never blocks, safe from any thread (incl. main)."""
         payload["type"] = event_type
         script = f"window.avenEvent && window.avenEvent({json.dumps(payload)})"
         if event_type == "orb":
@@ -170,10 +170,13 @@ class AvenUI:
                     script, self._latest_orb = self._latest_orb, None
                 if script is None:
                     continue
-            try:
-                self._window.evaluate_js(script)
-            except Exception:
-                log.debug("evaluate_js failed", exc_info=True)
+            for name, window in list(self._windows.items()):
+                if not self._loaded[name].is_set():
+                    continue  # the page fetches current state itself when it loads
+                try:
+                    window.evaluate_js(script)
+                except Exception:
+                    log.debug("evaluate_js failed", exc_info=True)
 
     def _push_state_loop(self) -> None:
         last = None
@@ -265,11 +268,14 @@ class Api:
     """Methods callable from JavaScript as window.pywebview.api.<name>(...)."""
 
     def __init__(self, ui: AvenUI, start_engine: Callable[[], None],
-                 show_window: Callable[[], None], hide_window: Callable[[], None]):
+                 open_settings: Callable[[str], None], hide_popover: Callable[[], None],
+                 popover_blur: Optional[Callable[[], None]] = None):
         self._ui = ui
         self._start_engine = start_engine
-        self._show = show_window
-        self._hide = hide_window
+        self._open_settings = open_settings
+        self._hide_popover = hide_popover
+        self._popover_blur = popover_blur or hide_popover
+        self._start_page = "general"
         self._hw = hardware.detect()
         self._catalog = hardware.load_catalog()
         self._downloads: Dict[str, downloader.ModelDownloader] = {}
@@ -287,6 +293,8 @@ class Api:
             "voices": [{"id": v, "label": label} for v, label in VOICES],
             "providers": [{"id": k, "label": v[1], "url": v[2]} for k, v in CLOUD_KEYS.items()],
             "engine_ready": self._ui._engine is not None,
+            "mic_on": self._ui._mic_on,
+            "start_page": self._start_page,
             "brain": self.brain_status(),
         }
 
@@ -294,8 +302,15 @@ class Api:
         self._start_engine()
         return True
 
-    def hide_window(self) -> None:
-        self._hide()
+    def open_settings(self, page: str = "general") -> None:
+        self._start_page = page
+        self._open_settings(page)
+
+    def hide_popover(self) -> None:
+        self._hide_popover()
+
+    def popover_blur(self) -> None:
+        self._popover_blur()
 
     def toggle_mic(self) -> bool:
         return self._ui.toggle_mic()
@@ -408,8 +423,10 @@ class Api:
             pill = "Online"
         else:
             pill = "Basic mode"
+        active = hardware.find_model(self._catalog, settings["active_model"]) if settings["active_model"] else None
         return {"catalog": catalog, "routing_mode": settings["routing_mode"],
-                "active_model": settings["active_model"], "keys": keys, "chain": chain, "pill": pill}
+                "active_model": settings["active_model"], "active_model_name": active["name"] if active else None,
+                "keys": keys, "chain": chain, "pill": pill}
 
     def set_api_key(self, provider: str, key: str) -> Dict[str, Any]:
         if provider not in CLOUD_KEYS:

@@ -1,14 +1,15 @@
-"""Menu bar icon with Aven's menu: status, Open Aven, Settings…, mic, Quit.
+"""Menu bar icon: left-click toggles the Aven popover, right-click shows a small menu.
 
 Must be created on the main thread while the Cocoa run loop (pywebview) runs.
 """
 
 import logging
 import threading
-from typing import Callable, Dict, Optional
+from typing import Callable, Dict, Optional, Tuple
 
 import objc
-from AppKit import NSImage, NSMenu, NSMenuItem, NSStatusBar, NSVariableStatusItemLength
+from AppKit import (NSApp, NSEventTypeRightMouseUp, NSImage, NSMenu, NSMenuItem, NSScreen, NSStatusBar,
+                    NSVariableStatusItemLength)
 from Foundation import NSObject
 
 from src.config import LOGGER_NAME, resource_path
@@ -17,6 +18,7 @@ log = logging.getLogger(f"{LOGGER_NAME}.statusitem")
 
 _OPTION = 1 << 19   # NSEventModifierFlagOption
 _COMMAND = 1 << 20  # NSEventModifierFlagCommand
+_LEFT_AND_RIGHT_MOUSE_UP = (1 << 2) | (1 << 4)
 
 
 def _run_action(name, action):
@@ -27,16 +29,28 @@ def _run_action(name, action):
 
 
 class _StatusTarget(NSObject):
-    """Objective-C target for the menu items and the menu's delegate."""
+    """Objective-C target for the icon, the menu items and the menu's delegate."""
 
     def initWithActions_(self, actions):
         self = objc.super(_StatusTarget, self).init()
         if self is None:
             return None
         self.actions = actions
+        self.status_item = None
+        self.menu = None
         self.status_line = None
         self.mic_line = None
         return self
+
+    def clicked_(self, sender):
+        event = NSApp.currentEvent()
+        if event is not None and event.type() == NSEventTypeRightMouseUp:
+            # Attach the menu only for this click so a left-click keeps opening the popover
+            self.status_item.setMenu_(self.menu)
+            self.status_item.button().performClick_(None)
+            self.status_item.setMenu_(None)
+        else:
+            _run_action("toggle", self.actions["toggle"])  # main thread; must not block
 
     def menuAction_(self, sender):
         name = str(sender.representedObject())
@@ -46,7 +60,6 @@ class _StatusTarget(NSObject):
             threading.Thread(target=_run_action, args=(name, action), name=f"menu-{name}", daemon=True).start()
 
     def menuWillOpen_(self, menu):
-        # Refresh the live lines every time the menu opens
         try:
             status = self.actions.get("status_text")
             if status and self.status_line is not None:
@@ -72,7 +85,7 @@ def _menu_item(target, title: str, name: str, key: str = "", modifiers: int = _C
 
 
 def install(actions: Dict[str, Callable]) -> None:
-    """actions: show, settings, logs, mic, quit (callables); status_text() -> str; mic_on() -> bool."""
+    """actions: toggle (non-blocking), show, settings, logs, mic, quit; status_text() -> str; mic_on() -> bool."""
     global _target, _item
     target = _StatusTarget.alloc().initWithActions_(actions)
     item = NSStatusBar.systemStatusBar().statusItemWithLength_(NSVariableStatusItemLength)
@@ -84,13 +97,15 @@ def install(actions: Dict[str, Callable]) -> None:
         icon.setSize_((18, 18))
         button.setImage_(icon)
     else:
-        button.setTitle_("◉")
+        button.setTitle_("✦")
     button.setToolTip_("Aven")
+    button.setTarget_(target)
+    button.setAction_("clicked:")
+    button.sendActionOn_(_LEFT_AND_RIGHT_MOUSE_UP)
 
     menu = NSMenu.alloc().init()
     menu.setAutoenablesItems_(False)
     menu.setDelegate_(target)
-
     status_line = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_("Aven", None, "")
     status_line.setEnabled_(False)
     menu.addItem_(status_line)
@@ -104,7 +119,26 @@ def install(actions: Dict[str, Callable]) -> None:
     menu.addItem_(NSMenuItem.separatorItem())
     menu.addItem_(_menu_item(target, "Quit Aven", "quit", "q"))
 
-    item.setMenu_(menu)  # click the icon -> this menu
+    target.status_item = item
+    target.menu = menu
     target.status_line = status_line
     target.mic_line = mic_line
     _target, _item = target, item
+
+
+def popover_origin(width: float) -> Optional[Tuple[float, float]]:
+    """Top-left (x, y) for a popover centred under the menu bar icon, in the
+    icon's screen coordinates measured from that screen's top-left corner.
+    Call on the main thread."""
+    if _item is None:
+        return None
+    window = _item.button().window()
+    if window is None:
+        return None
+    frame = window.frame()
+    screen = window.screen() or NSScreen.mainScreen()
+    sf = screen.frame()
+    x = frame.origin.x + frame.size.width / 2 - width / 2
+    x = max(sf.origin.x + 6, min(x, sf.origin.x + sf.size.width - width - 6))
+    y = (sf.origin.y + sf.size.height) - frame.origin.y   # bottom edge of the menu bar icon
+    return x - sf.origin.x, y

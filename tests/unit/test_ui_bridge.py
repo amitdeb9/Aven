@@ -37,8 +37,9 @@ class EmitTests(unittest.TestCase):
                 calls.append(script)
 
         ui = bridge.AvenUI()
-        ui._window = SlowWindow()
-        ui._loaded.set()
+        ui._windows = {"popover": SlowWindow()}
+        ui._loaded = {"popover": threading.Event()}
+        ui._loaded["popover"].set()
         start = time.monotonic()
         ui.emit("transcript", text="hi", source="user")
         for i in range(50):
@@ -58,7 +59,7 @@ class EmitTests(unittest.TestCase):
 class BridgeTests(unittest.TestCase):
     def setUp(self):
         self.ui = FakeUI()
-        self.api = bridge.Api(self.ui, start_engine=lambda: None, show_window=lambda: None, hide_window=lambda: None)
+        self.api = bridge.Api(self.ui, start_engine=lambda: None, open_settings=lambda page: None, hide_popover=lambda: None)
 
     def test_commands_parsed_from_bundled_markdown(self):
         cats = self.api.get_commands()

@@ -32,7 +32,8 @@ control your Mac, search the web, or just answer a question.
 | 🧠 **Your choice of AI brain** | Cloud (Gemini, OpenRouter, Grok) with automatic fallback, a private offline model, or both. |
 | 🔒 **Offline & private** | One-click download of a local model matched to your Mac’s memory. Nothing leaves your Mac. |
 | 🪶 **Light on memory** | The offline brain loads only when needed and unloads after 5 idle minutes — smooth even on 8 GB Macs. |
-| 🌗 **Beautiful & simple** | A living orb that listens, thinks and speaks; three-step setup; no jargon. |
+| 🌗 **Beautiful & simple** | A menu bar panel with a living orb, a proper Settings window with a sidebar, three-step setup, no jargon. |
+| 🧾 **Built-in logs** | See exactly what Aven heard and did in **Settings → Logs** — copy them into a bug report in one click. |
 
 ## 📥 Download
 
@@ -46,8 +47,8 @@ Get the latest installer from **[Releases](https://github.com/amitdeb9/jarvis/re
 Not sure? Apple menu  → **About This Mac** → look for “Chip: Apple M…” (Apple Silicon) or “Processor: Intel”.
 
 1. Open the `.dmg` and drag **Aven** into **Applications**.
-2. Launch Aven — it lives in the **menu bar** (top-right of your screen). Click its icon for
-   **Open Aven**, **Settings…**, mic mute and **Quit**.
+2. Launch Aven — it lives in the **menu bar** (top-right of your screen). Click the ✦ icon to open
+   Aven's panel; click ⚙️ in the panel for the full **Settings** window. Right-click the icon for a quick menu.
 3. Follow the three setup steps: allow access → choose a brain → say hello.
 
 > [!NOTE]

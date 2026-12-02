@@ -71,6 +71,7 @@ def main() -> None:
         big.resize((s * 2, s * 2), Image.LANCZOS).save(os.path.join(iconset, f"icon_{s}x{s}@2x.png"))
     subprocess.run(["iconutil", "-c", "icns", iconset, "-o", os.path.join(ASSETS, "aven.icns")], check=True)
     big.save(os.path.join(ASSETS, "aven.png"))
+    big.resize((256, 256), Image.LANCZOS).save(os.path.join(ROOT, "src", "ui", "web", "aven.png"), optimize=True)
     shutil.rmtree(tmp)
     print("icons written to", ASSETS)
 

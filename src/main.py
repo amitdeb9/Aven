@@ -14,6 +14,7 @@ import os
 import signal
 import sys
 import threading
+import time
 from pathlib import Path
 
 if __package__ in (None, ""):  # `python src/main.py` and the PyInstaller entry script
@@ -23,7 +24,8 @@ from src import config as app_config  # noqa: E402
 
 log = logging.getLogger(app_config.LOGGER_NAME)
 
-PANEL_WIDTH, PANEL_HEIGHT = 400, 600
+POPOVER_W, POPOVER_H = 360, 486         # includes a 10px transparent margin for the shadow
+SETTINGS_W, SETTINGS_H = 900, 620
 
 
 def main() -> None:
@@ -101,63 +103,110 @@ def main() -> None:
             ui.emit("engine", state="downloading",
                     message=f"Downloading the speech model — {mb:.0f} MB of about 480 MB. This only happens once.")
 
-    def activate_app() -> None:
+    # ── Windows ──────────────────────────────────────────────
+    # popover: frameless panel under the menu bar icon (like a native menu bar app)
+    # settings: a normal Mac window with a sidebar; Aven shows in the Dock while it's open
+    state = {"popover": False, "settings": False, "popover_hidden_at": 0.0}
+
+    def update_activation() -> None:
         from AppKit import NSApp
-        NSApp.setActivationPolicy_(0)  # regular: Aven shows in the Dock while its window is open
+        NSApp.setActivationPolicy_(0 if state["settings"] else 1)  # Dock icon only with Settings open
+        ui.visible = state["popover"] or state["settings"]
+
+    def place_and_show_popover() -> None:  # main thread
+        from AppKit import NSApp
+        from src.macos import status_item
+        pos = status_item.popover_origin(POPOVER_W)
+        if pos:
+            popover.move(int(pos[0]), int(pos[1]) - 4)
+        state["popover"] = True
+        update_activation()
+        popover.show()
         NSApp.activateIgnoringOtherApps_(True)
 
-    def to_menu_bar_only() -> None:
-        from AppKit import NSApp
-        NSApp.setActivationPolicy_(1)  # accessory: menu bar only
+    def show_popover() -> None:
+        AppHelper.callAfter(place_and_show_popover)
 
-    def show_window() -> None:
-        ui.visible = True
-        window.show()
-        AppHelper.callAfter(activate_app)
+    def hide_popover() -> None:
+        if state["popover"]:
+            state["popover"] = False
+            state["popover_hidden_at"] = time.monotonic()
+            popover.hide()
+            AppHelper.callAfter(update_activation)
 
-    def hide_window() -> None:
-        ui.visible = False
-        window.hide()
-        AppHelper.callAfter(to_menu_bar_only)
+    def toggle_popover() -> None:
+        # A click on the icon first blurs (hides) an open popover; don't reopen it right away
+        if state["popover"]:
+            hide_popover()
+        elif time.monotonic() - state["popover_hidden_at"] > 0.35:
+            show_popover()
+
+    def popover_blur() -> None:
+        threading.Timer(0.12, hide_popover).start()  # let a click on the icon register first
+
+    def open_settings(page: str = "general") -> None:
+        hide_popover()
+        state["settings"] = True
+
+        def show() -> None:
+            from AppKit import NSApp
+            update_activation()
+            settings_win.show()
+            NSApp.activateIgnoringOtherApps_(True)
+        AppHelper.callAfter(show)
+        ui.emit("navigate", view=page)
+
+    def on_settings_closing() -> bool:
+        state["settings"] = False
+        settings_win.hide()  # keep the page alive; the red button just hides the window
+        AppHelper.callAfter(update_activation)
+        return False
 
     def on_hotkey() -> None:
-        show_window()
+        show_popover()
         if ui._engine is not None:
             ui._engine.activate()
 
-    api = Api(ui, start_engine=boot_engine, show_window=show_window, hide_window=hide_window)
+    api = Api(ui, start_engine=boot_engine, open_settings=open_settings,
+              hide_popover=hide_popover, popover_blur=popover_blur)
+    web = lambda name: str(app_config.resource_path(f"src/ui/web/{name}"))  # noqa: E731
 
-    x = None
-    try:
-        screen = webview.screens[0]
-        x = screen.width - PANEL_WIDTH - 16
-    except Exception:
-        pass
-    window = webview.create_window(
-        app_config.APP_NAME,
-        url=str(app_config.resource_path("src/ui/web/index.html")),
-        js_api=api,
-        width=PANEL_WIDTH, height=PANEL_HEIGHT, x=x, y=36,
-        resizable=False, frameless=True, easy_drag=False, on_top=True,
-        background_color="#0B0E14",
+    popover = webview.create_window(
+        app_config.APP_NAME, url=web("popover.html"), js_api=api,
+        width=POPOVER_W, height=POPOVER_H, resizable=False, frameless=True, easy_drag=False,
+        on_top=True, transparent=True, hidden=True, focus=True,
     )
-    ui.attach_window(window)
+    first_launch = not app_config.load_settings().get("onboarding_complete")
+    settings_win = webview.create_window(
+        f"{app_config.APP_NAME} Settings", url=web("settings.html"), js_api=api,
+        width=SETTINGS_W, height=SETTINGS_H, min_size=(760, 520), hidden=not first_launch,
+        background_color="#0E1118",
+    )
+    state["settings"] = first_launch
+    ui.attach_window("popover", popover)
+    ui.attach_window("settings", settings_win)
+    settings_win.events.closing += on_settings_closing
 
-    def on_closing() -> bool:
-        hide_window()  # Cmd+W hides the panel; Quit lives in the menu bar
-        return False
-
-    window.events.closing += on_closing
+    def style_settings_window() -> None:
+        """Sidebar under the traffic lights: full-size content + transparent title bar."""
+        native = settings_win.native
+        if native is None:
+            return
+        native.setStyleMask_(native.styleMask() | (1 << 15))   # NSWindowStyleMaskFullSizeContentView
+        native.setTitlebarAppearsTransparent_(True)
+        native.setTitleVisibility_(1)                          # NSWindowTitleHidden
+        native.setMovableByWindowBackground_(False)
 
     def setup_native() -> None:
-        from AppKit import NSApp
         from src.macos import hotkey, status_item
 
-        NSApp.setActivationPolicy_(0)  # the panel opens at launch, so start with a Dock icon
+        update_activation()
+        style_settings_window()
         status_item.install({
-            "show": show_window,
-            "settings": lambda: (show_window(), ui.emit("navigate", view="settings")),
-            "logs": lambda: (show_window(), ui.emit("navigate", view="logs")),
+            "toggle": toggle_popover,
+            "show": show_popover,
+            "settings": lambda: open_settings("general"),
+            "logs": lambda: open_settings("logs"),
             "mic": ui.toggle_mic,
             "quit": lambda: quit_app(ui),
             "status_text": ui.status_text,
@@ -168,10 +217,12 @@ def main() -> None:
         except hotkey.HotkeyError as e:
             log.warning("Global shortcut unavailable: %s", e)
             ui.emit("notice", text=f"Shortcut unavailable: {e}")
+        if not first_launch:
+            show_popover()  # show where Aven lives once at launch; it hides on the next click elsewhere
 
     def on_started() -> None:
         AppHelper.callAfter(setup_native)
-        if app_config.load_settings().get("onboarding_complete"):
+        if not first_launch:
             boot_engine()  # first launch waits until onboarding grants the microphone
 
     webview.start(on_started, gui="cocoa", debug=bool(os.environ.get("AVEN_DEBUG")))
