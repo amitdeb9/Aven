@@ -19,6 +19,7 @@ import secrets
 import subprocess
 import threading
 import time
+import urllib.parse
 from collections import deque
 from typing import Any, Callable, Dict, List, Optional
 
@@ -348,7 +349,7 @@ class Api:
 
     def health(self) -> Dict[str, Any]:
         """What stops Aven from hearing or acting right now (shown in the menu bar panel)."""
-        return health_status()
+        return health_status(self._ui._engine)
 
     def request_permission(self, name: str) -> Dict[str, str]:
         status = permissions.check_permissions().get(name)
@@ -415,7 +416,7 @@ class Api:
             login_item.set_enabled(bool(updates["launch_at_login"]))
         apply_settings(settings)
         if "wake_word_enabled" in updates:
-            self._ui.emit("health", **health_status())
+            self._ui.emit("health", **health_status(self._ui._engine))
         if "stt_engine" in updates and self._ui._engine is not None:
             # Load (or download, the first time) the new speech model now, not on the next command
             threading.Thread(target=self._ui._engine.voice.ensure_whisper, name="stt-switch", daemon=True).start()
@@ -522,6 +523,58 @@ class Api:
         self._reconfigure_brain(settings)
         return {"ok": True, "id": pid, "brain": self.brain_status()}
 
+    # ── Local AI apps (Ollama, LM Studio, …) ──
+
+    LOCAL_AI_APPS = (("Ollama", "http://127.0.0.1:11434", "https://ollama.com/download"),
+                     ("LM Studio", "http://127.0.0.1:1234", "https://lmstudio.ai"))
+
+    def scan_local_ai(self, url: str = "") -> Dict[str, Any]:
+        """Find AI apps running on this Mac (or at `url`, e.g. Ollama on another computer)."""
+        url = (url or "").strip()
+        if url:
+            if not re.match(r"^https?://", url):
+                url = "http://" + url
+            base = re.sub(r"/(v1|api)/?$", "", url.rstrip("/"))
+            if not urllib.parse.urlsplit(base).port and urllib.parse.urlsplit(base).scheme == "http":
+                base += ":11434"  # Ollama's port when none is given
+            targets = [("Local AI", base, "")]
+        else:
+            targets = list(self.LOCAL_AI_APPS)
+        in_use = {(p["base_url"].rstrip("/"), p["model"]) for p in app_config.load_settings().get("custom_providers") or []}
+        servers = []
+        for app, base, get_url in targets:
+            found = _list_local_models(base)
+            if found is not None and app == "Local AI":
+                app = found[0]
+            servers.append({
+                "app": app, "base_url": f"{base}/v1", "get_url": get_url, "running": found is not None,
+                "models": [{**m, "in_use": (f"{base}/v1", m["id"]) in in_use} for m in (found[1] if found else [])],
+            })
+        return {"servers": servers}
+
+    def use_local_ai(self, app: str, base_url: str, model: str) -> Dict[str, Any]:
+        """Make a model from a local AI app Aven's brain (replaces an earlier pick from that app)."""
+        app, base_url, model = (app or "Local AI").strip()[:30], (base_url or "").strip().rstrip("/"), (model or "").strip()
+        if not model or not re.match(r"^https?://", base_url):
+            return {"ok": False, "error": "Pick a model first."}
+        from src.core.llm_router import custom_key_name
+        settings = app_config.load_settings()
+        providers = []
+        for p in settings.get("custom_providers") or []:
+            if p.get("local") and p.get("base_url", "").rstrip("/") == base_url:
+                app_config.set_secret(custom_key_name(p["id"]), "")
+            else:
+                providers.append(p)
+        slug = re.sub(r"[^a-z0-9]+", "-", f"{app}-{model}".lower()).strip("-")[:60] or "local-ai"
+        pid, n = slug, 2
+        while any(p["id"] == pid for p in providers):
+            pid, n = f"{slug}-{n}", n + 1
+        # First in the list: the brain you just picked is the one Aven tries first
+        providers.insert(0, {"id": pid, "name": f"{app} · {model}"[:60], "base_url": base_url, "model": model[:200], "local": True})
+        settings = app_config.save_settings({"custom_providers": providers})
+        self._reconfigure_brain(settings)
+        return {"ok": True, "id": pid, "brain": self.brain_status()}
+
     def delete_custom_provider(self, provider_id: str) -> Dict[str, Any]:
         from src.core.llm_router import custom_key_name
         settings = app_config.load_settings()
@@ -605,17 +658,24 @@ class Api:
         llm = self._llm()
         chain = [c["name"] for c in llm.candidates] if llm else []
         keys = {k: bool(app_config.get_secret(v[0]) or os.environ.get(v[0])) for k, v in CLOUD_KEYS.items()}
-        if chain and chain[0] == LOCAL_PROVIDER:
+        active = hardware.find_model(self._catalog, settings["active_model"]) if settings["active_model"] else None
+        from src.core.llm_router import CUSTOM_PREFIX, custom_key_name, is_local_url
+        custom = [{**p, "has_key": bool(app_config.get_secret(custom_key_name(p["id"]))),
+                   "local": bool(p.get("local")) or is_local_url(p.get("base_url", ""))}
+                  for p in settings.get("custom_providers") or []]
+        first = chain[0] if chain else ""
+        first_custom = next((p for p in custom if CUSTOM_PREFIX + p["id"] == first), None)
+        if first == LOCAL_PROVIDER or (first_custom and first_custom["local"]):
             pill = "Offline Ready"
         elif chain:
             pill = "Online"
         else:
             pill = "Basic mode"
-        active = hardware.find_model(self._catalog, settings["active_model"]) if settings["active_model"] else None
-        from src.core.llm_router import custom_key_name
-        custom = [{**p, "has_key": bool(app_config.get_secret(custom_key_name(p["id"])))}
-                  for p in settings.get("custom_providers") or []]
-        return {"catalog": catalog, "routing_mode": settings["routing_mode"],
+        if first == LOCAL_PROVIDER:
+            first_label = active["name"] if active else "Offline brain"
+        else:
+            first_label = first_custom["name"] if first_custom else first.capitalize()
+        return {"catalog": catalog, "routing_mode": settings["routing_mode"], "first_label": first_label,
                 "active_model": settings["active_model"], "active_model_name": active["name"] if active else None,
                 "keys": keys, "chain": chain, "pill": pill, "custom": custom,
                 "openrouter_model": settings.get("openrouter_model", ""),
@@ -782,11 +842,46 @@ class Api:
             self.use_model(status["model_id"])  # first brain becomes active automatically
 
 
+def _list_local_models(base: str) -> Optional[tuple]:
+    """(app name, [{id, detail}]) for an AI server at `base`, or None when nothing answers.
+
+    Ollama's own API gives sizes; any other OpenAI-compatible server (LM Studio,
+    llama.cpp, Jan, …) is asked for /v1/models.
+    """
+    from src.local_ai.server_manager import LOOPBACK_OPENER  # no proxy for local addresses
+
+    def get(path: str) -> Any:
+        with LOOPBACK_OPENER.open(f"{base}{path}", timeout=2.5) as resp:
+            return json.load(resp)
+
+    try:
+        data = get("/api/tags")
+        models = []
+        for m in data.get("models") or []:
+            details = m.get("details") or {}
+            bits = [details.get("parameter_size"), details.get("quantization_level"),
+                    f"{m['size'] / 1e9:.1f} GB" if m.get("size") else None]
+            models.append({"id": m.get("name") or m.get("model"), "detail": " · ".join(b for b in bits if b)})
+        return "Ollama", [m for m in models if m["id"]]
+    except Exception:
+        pass
+    try:
+        data = get("/v1/models")
+        ids = [m.get("id") for m in data.get("data") or [] if m.get("id")]
+        return "LM Studio" if ":1234" in base else "Local AI", [{"id": i, "detail": ""} for i in ids]
+    except Exception:
+        return None
+
+
 PERMISSION_LABELS = {"microphone": "Microphone", "accessibility": "Mac Control", "automation": "App Automation"}
 
 
-def health_status() -> Dict[str, Any]:
+def health_status(engine=None) -> Dict[str, Any]:
     perms = permissions.check_permissions()
+    # Sound is arriving, so the microphone works whatever macOS's status call says
+    # (it can lag behind an "Allow" given while the app is running)
+    if engine is not None and getattr(engine.voice, "hearing", False):
+        perms["microphone"] = permissions.GRANTED
     # "unknown" (e.g. System Events not running yet) is not a problem to report
     missing = [PERMISSION_LABELS[k] for k, v in perms.items()
                if v in (permissions.DENIED, permissions.NOT_DETERMINED)]

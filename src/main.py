@@ -105,23 +105,34 @@ def main() -> None:
         threading.Thread(target=run, name="engine-boot", daemon=True).start()
 
     def report_health() -> None:
-        """Log what macOS allows, and ask again when an update reset the permissions.
+        """Log what macOS allows; after the app itself was replaced, offer the permissions screen once.
 
         macOS ties permissions to the app's signature. A build with a different signature
         starts with them switched off, even though System Settings still shows Aven as allowed.
+        The screen opens only on the first start of a newly installed app — never on every
+        launch, and not after a small code update (that leaves the app and its permissions alone).
+        The menu bar panel keeps showing what is missing, with a link to fix it.
         """
         from src.ui.bridge import health_status
-        health = health_status()
+        for _ in range(20):  # give the microphone a moment to deliver its first sound
+            if ui._engine is None or ui._engine.voice.hearing:
+                break
+            time.sleep(0.1)
+        health = health_status(ui._engine)
         log.info("🔐 Permissions: %s · “Hey Aven” listening: %s",
                  ", ".join(f"{k}={v}" for k, v in health["permissions"].items()), "on" if health["wake"] else "OFF")
         ui.emit("health", **health)
+        try:
+            app_build = f"{os.stat(sys.executable).st_mtime_ns}" if app_config.is_frozen() else "source"
+        except OSError:
+            app_build = "unknown"
         current = app_config.load_settings()
-        updated = current.get("last_run_version") != app_config.VERSION
-        if updated:
-            app_config.save_settings({"last_run_version": app_config.VERSION})
-        mic_blocked = health["permissions"]["microphone"] != "granted"
-        if current.get("onboarding_complete") and (mic_blocked or (updated and health["missing"])):
-            log.warning("Missing permissions: %s — opening the permissions screen", ", ".join(health["missing"]))
+        if current.get("last_run_app") == app_build:
+            return
+        app_config.save_settings({"last_run_app": app_build})
+        if current.get("onboarding_complete") and health["missing"]:
+            log.warning("New app installed and macOS wants permissions again (%s) — opening the permissions screen",
+                        ", ".join(health["missing"]))
             open_settings("permissions")
 
     def watch_speech_model_download(ready: threading.Event) -> None:
@@ -272,6 +283,7 @@ def main() -> None:
             show_popover()  # show where Aven lives once at launch; it hides on the next click elsewhere
 
     def on_started() -> None:
+        app_config.mark_started()
         AppHelper.callAfter(setup_native)
         if not first_launch:
             boot_engine()  # first launch waits until onboarding grants the microphone

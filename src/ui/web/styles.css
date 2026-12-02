@@ -266,3 +266,4 @@ input[type=number] { padding: 6px 10px; border-radius: 8px; outline: none; backg
   border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; user-select: text; -webkit-user-select: text; word-break: break-all; }
 .share-box pre { white-space: pre-wrap; margin: 4px 0 10px; }
 .share-box label.small { display: block; color: var(--muted); }
+.section-note { margin: -2px 0 8px; }

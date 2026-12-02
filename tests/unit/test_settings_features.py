@@ -63,6 +63,107 @@ class UpdaterTests(unittest.TestCase):
             updater.install({"asset": {"url": "x"}})
 
 
+class CodeUpdateTests(unittest.TestCase):
+    """Small updates: Aven's code is unpacked next to its settings and run by launcher.py."""
+
+    def setUp(self):
+        import launcher
+        self.launcher = launcher
+        self.tmp = Path(tempfile.mkdtemp())
+        self.bundle, self.updates = self.tmp / "bundle", self.tmp / "updates"
+        self.bundle.mkdir()
+        (self.bundle / "runtime_id").write_text("rt1\n")
+        (self.bundle / "bundled_version").write_text("1.0.0\n")
+
+    def _zip(self, version="1.0.1", runtime="rt1", main="import json\nimport os.path\n"):
+        import zipfile
+        path = self.tmp / "code.zip"
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("src/main.py", main)
+            z.writestr("src/__init__.py", "")
+            z.writestr("version", version + "\n")
+            z.writestr("runtime_id", runtime + "\n")
+        return path
+
+    def _install(self, archive, version="1.0.1"):
+        import shutil
+        orig = updater.download, config.runtime_id
+
+        def fake_download(asset, on_progress=None, name="x"):
+            dest = Path(tempfile.mkdtemp()) / name
+            shutil.copy(archive, dest)
+            return dest
+        updater.download, config.runtime_id = fake_download, lambda: "rt1"
+        try:
+            return updater.install_code({"code_asset": {"url": "x"}, "latest": version}, updates=self.updates)
+        finally:
+            updater.download, config.runtime_id = orig
+
+    def test_code_update_is_installed_and_picked_up(self):
+        self.assertIsNone(self.launcher.find_code_update(self.bundle, self.updates))
+        folder = self._install(self._zip())
+        self.assertEqual(self.launcher.find_code_update(self.bundle, self.updates), folder)
+        # A later code update replaces the earlier one
+        newer = self._install(self._zip("1.0.2"), "1.0.2")
+        self.assertEqual(self.launcher.find_code_update(self.bundle, self.updates), newer)
+        self.assertFalse(folder.exists())
+
+    def test_code_update_ignored_after_full_update_or_other_libraries(self):
+        self._install(self._zip())
+        (self.bundle / "bundled_version").write_text("1.0.1\n")   # the app itself now contains it
+        self.assertIsNone(self.launcher.find_code_update(self.bundle, self.updates))
+        (self.bundle / "bundled_version").write_text("1.0.0\n")
+        (self.bundle / "runtime_id").write_text("rt2\n")           # app was rebuilt with other libraries
+        self.assertIsNone(self.launcher.find_code_update(self.bundle, self.updates))
+
+    def test_bad_code_updates_are_refused(self):
+        for archive, version in ((self._zip(runtime="other"), "1.0.1"), (self._zip(version="9.9.9"), "1.0.1"),
+                                 (self._zip(main="import a_library_this_app_does_not_have\n"), "1.0.1"),
+                                 (self._zip(main="def broken(:\n"), "1.0.1")):
+            with self.assertRaises(updater.UpdateError):
+                self._install(archive, version)
+            self.assertIsNone(self.launcher.find_code_update(self.bundle, self.updates))
+
+    def test_update_that_keeps_failing_to_start_is_dropped(self):
+        folder = self._install(self._zip())
+        self.assertEqual([self.launcher._count_start(self.updates) for _ in range(3)], [1, 2, 3])
+        self.assertGreater(3, self.launcher.MAX_FAILED_STARTS)
+        self.launcher.discard_code_update(self.updates)
+        self.assertFalse(folder.exists())
+        self.assertIsNone(self.launcher.find_code_update(self.bundle, self.updates))
+
+    def test_check_offers_the_small_update_when_libraries_match(self):
+        release = {"tag_name": "v99.0.0", "html_url": "", "body": "", "assets": [
+            {"name": "Aven-AppleSilicon-arm64.dmg", "browser_download_url": "https://dl/dmg", "size": 140_000_000, "digest": ""},
+            {"name": "Aven-code-rt1.zip", "browser_download_url": "https://dl/code", "size": 210_000, "digest": "sha256:" + "b" * 64}]}
+        orig = updater._get_json, config.runtime_id
+        updater._get_json = lambda url: release
+        try:
+            config.runtime_id = lambda: "rt1"
+            info = updater.check("arm64")
+            self.assertEqual((info["code_asset"]["url"], info["code_asset"]["sha256"], info["size_mb"]), ("https://dl/code", "b" * 64, 0.2))
+            config.runtime_id = lambda: "rt2"   # libraries differ: full download
+            info = updater.check("arm64")
+            self.assertIsNone(info["code_asset"])
+            self.assertEqual(info["size_mb"], 140.0)
+        finally:
+            updater._get_json, config.runtime_id = orig
+
+    def test_runtime_id_is_stable_and_tracks_library_files(self):
+        import shutil
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+        import runtime_id
+        root = Path(__file__).resolve().parents[2]
+        self.assertEqual(runtime_id.runtime_id(), runtime_id.runtime_id())
+        copy = self.tmp / "repo"
+        for name in runtime_id.RUNTIME_FILES:
+            (copy / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(root / name, copy / name)
+        self.assertEqual(runtime_id.runtime_id(copy), runtime_id.runtime_id())
+        (copy / "requirements.txt").write_text("numpy\n")
+        self.assertNotEqual(runtime_id.runtime_id(copy), runtime_id.runtime_id())
+
+
 class ReminderTests(unittest.TestCase):
     def setUp(self):
         store = TaskStore(os.path.join(tempfile.mkdtemp(), "tasks.json"))
@@ -175,6 +276,60 @@ class BackgroundSpeechTests(unittest.TestCase):
         self.assertFalse(api.model_info("nope")["ok"])
         config.save_settings({"active_model": None})
         self.assertFalse(api.set_local_sharing(True)["ok"])
+
+    def test_local_ai_app_is_found_used_and_counts_as_offline(self):
+        """Ollama on this Mac: models are listed, one click makes it the brain, offline-only mode uses it."""
+        import http.server
+        import json
+        import threading
+
+        class FakeOllama(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({"models": [
+                    {"name": "llama3.2:latest", "size": 2019393189, "details": {"parameter_size": "3.2B", "quantization_level": "Q4_K_M"}},
+                    {"name": "qwen3:8b", "size": 5200000000, "details": {}}]}).encode()
+                self.send_response(200 if self.path == "/api/tags" else 404)
+                self.end_headers()
+                self.wfile.write(body if self.path == "/api/tags" else b"")
+
+            def do_POST(self):
+                req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                body = json.dumps({"id": "x", "object": "chat.completion", "created": 0, "model": req["model"], "choices": [
+                    {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": f"hi from {req['model']}"}}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeOllama)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        api = make_api()
+        try:
+            found = api.scan_local_ai(base)["servers"][0]
+            self.assertEqual((found["app"], found["running"], found["base_url"]), ("Ollama", True, f"{base}/v1"))
+            self.assertEqual([m["id"] for m in found["models"]], ["llama3.2:latest", "qwen3:8b"])
+            self.assertEqual(found["models"][0]["detail"], "3.2B · Q4_K_M · 2.0 GB")
+            self.assertFalse(api.scan_local_ai("http://127.0.0.1:9")["servers"][0]["running"])
+
+            api.use_local_ai("Ollama", found["base_url"], "llama3.2:latest")
+            r = api.use_local_ai("Ollama", found["base_url"], "qwen3:8b")  # a second pick replaces the first
+            local = [p for p in config.load_settings()["custom_providers"] if p.get("local")]
+            self.assertEqual([p["model"] for p in local], ["qwen3:8b"])
+            self.assertEqual((r["brain"]["pill"], r["brain"]["first_label"]), ("Offline Ready", "Ollama · qwen3:8b"))
+            self.assertTrue(api.scan_local_ai(base)["servers"][0]["models"][1]["in_use"])
+
+            for mode in config.ROUTING_MODES:  # part of every mode, offline only included (no cloud keys here)
+                llm = llm_router.RoutedLLM({**config.load_settings(), "routing_mode": mode})
+                self.assertEqual(llm.candidates[0]["name"], "custom:" + local[0]["id"], mode)
+            self.assertEqual(llm_router.RoutedLLM({**config.load_settings(), "routing_mode": config.ROUTING_OFFLINE_ONLY})
+                             .generate("hello"), "hi from qwen3:8b")
+        finally:
+            server.shutdown()
+            config.save_settings({"custom_providers": []})
 
     def test_voice_engine_setting(self):
         from src.core import assistant_engine as engine

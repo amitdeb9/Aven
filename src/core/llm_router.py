@@ -11,12 +11,14 @@ the first request and unloads after the idle timeout. With "share_local_llm" on 
 also serves other devices on the network (API key required) and stays loaded.
 """
 
+import ipaddress
 import json
 import logging
 import re
 import threading
 import types
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional
 
@@ -31,6 +33,18 @@ LOCAL_PROVIDER = "aven_local"
 LOCAL_SHARE_KEY = "AVEN_LOCAL_API_KEY"   # secrets.json entry: key other devices use for the shared brain
 CUSTOM_PREFIX = "custom:"
 _OPENROUTER_DEFAULT_MODEL = LLMConfig.OPENROUTER_CHAT_MODEL
+
+
+def is_local_url(url: str) -> bool:
+    """True for AI servers on this Mac or the home network (Ollama, LM Studio, …)."""
+    host = (urllib.parse.urlsplit(url or "").hostname or "").lower()
+    if host in ("localhost", "::1") or host.endswith(".local"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_loopback or ip.is_private
 
 
 def custom_key_name(provider_id: str) -> str:
@@ -115,9 +129,12 @@ class RoutedLLM(LLMProvider):
         self._setup_local(settings)
         self._build_candidates()
         cloud = [c for c in self.candidates if c["name"] != LOCAL_PROVIDER]
+        custom = self._custom_candidates(settings)
+        # Local AI apps (Ollama, LM Studio) count as offline brains: nothing leaves your network
+        local_apps = [c for c in custom if c["local"]]
         if self.mode != app_config.ROUTING_OFFLINE_ONLY:
-            cloud = self._custom_candidates(settings) + cloud  # ones you added yourself go first
-        local = [self._local_candidate()] if self.local_model and self.mode != app_config.ROUTING_CLOUD_ONLY else []
+            cloud = [c for c in custom if not c["local"]] + cloud  # ones you added yourself go first
+        local = local_apps + ([self._local_candidate()] if self.local_model and self.mode != app_config.ROUTING_CLOUD_ONLY else [])
 
         if self.mode == app_config.ROUTING_OFFLINE_ONLY:
             chain = local
@@ -126,13 +143,15 @@ class RoutedLLM(LLMProvider):
         elif self.mode == app_config.ROUTING_CLOUD_FIRST:
             chain = cloud + local
         else:
-            chain = cloud
-        self._rank = {LOCAL_PROVIDER: 0 if self.mode == app_config.ROUTING_LOCAL_FIRST else 1}
+            chain = local_apps + cloud  # a local AI app you picked is used in every mode
+        local_rank = 1 if self.mode == app_config.ROUTING_CLOUD_FIRST else 0
+        self._rank = {c["name"]: local_rank for c in local}
+        self._rank.setdefault(LOCAL_PROVIDER, local_rank)
         self.candidates = chain
         self._sync_active()
         logger.info("🧭 AI routing: %s → %s", self.mode, [c["name"] for c in chain] or "rule-based only")
-        if self.mode != app_config.ROUTING_CLOUD_ONLY and not self.local_model:
-            logger.warning("Routing mode %s needs a downloaded offline brain; none is ready", self.mode)
+        if self.mode != app_config.ROUTING_CLOUD_ONLY and not local:
+            logger.warning("Routing mode %s needs an offline brain or a local AI app; none is ready", self.mode)
 
     def _setup_local(self, settings: Dict[str, Any]) -> None:
         self.local_model = None
@@ -172,7 +191,11 @@ class RoutedLLM(LLMProvider):
             key = app_config.get_secret(custom_key_name(p["id"])) or "not-needed"
             client = self._openai_client(p["base_url"].rstrip("/"), key)
             if client:
-                out.append(self._candidate(CUSTOM_PREFIX + p["id"], client, p["model"], p.get("vision_model") or p["model"]))
+                cand = self._candidate(CUSTOM_PREFIX + p["id"], client, p["model"], p.get("vision_model") or p["model"])
+                cand["local"] = bool(p.get("local")) or is_local_url(p["base_url"])
+                if cand["local"] and not p.get("vision_model"):
+                    cand["supports_vision"] = False  # most local models can't read screenshots
+                out.append(cand)
         return out
 
     def _local_candidate(self) -> Dict[str, Any]:
@@ -191,7 +214,8 @@ class RoutedLLM(LLMProvider):
     # ── Keep the mode's order when the chain reshuffles ──
 
     def _group(self, candidate: Dict[str, Any]) -> int:
-        return self._rank.get(candidate["name"], 0 if self.mode != app_config.ROUTING_LOCAL_FIRST else 1)
+        cloud_rank = 0 if self.mode == app_config.ROUTING_CLOUD_FIRST else 1
+        return self._rank.get(candidate["name"], cloud_rank)
 
     def _reorder(self) -> None:
         # Stable sort: cloud providers keep their limit/error shuffling among

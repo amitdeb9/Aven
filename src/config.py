@@ -22,7 +22,7 @@ APP_NAME = "Aven"
 LOGGER_NAME = "aven"
 WAKE_WORD = "hey aven"
 BUNDLE_ID = "com.amitdeb9.aven"
-VERSION = "0.2.6"
+VERSION = "0.2.7"
 GITHUB_REPO = "amitdeb9/jarvis"   # update checks read this repo's latest release
 
 LOCAL_LLM_HOST = "127.0.0.1"
@@ -95,9 +95,42 @@ def bundle_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def code_root() -> Path:
+    """Where Aven's own code and its files (web UI, catalog) are running from.
+
+    Normally the app bundle. After a small code update (see launcher.py) it is the
+    update's folder in Application Support; libraries and tools stay in the bundle.
+    """
+    override = os.environ.get("AVEN_CODE_DIR")
+    if override and is_frozen() and Path(override, "src").is_dir():
+        return Path(override)
+    return bundle_root()
+
+
 def resource_path(rel_path: str) -> Path:
     """Resolve a bundled resource identically in development and PyInstaller builds."""
-    return bundle_root() / rel_path
+    updated = code_root() / rel_path
+    return updated if updated.exists() else bundle_root() / rel_path
+
+
+def runtime_id() -> str:
+    """Fingerprint of the app's libraries (scripts/runtime_id.py); "" when run from source."""
+    try:
+        return (bundle_root() / "runtime_id").read_text(encoding="utf-8").strip() if is_frozen() else ""
+    except OSError:
+        return ""
+
+
+def updates_dir() -> Path:
+    return app_support_dir() / "updates"
+
+
+def mark_started() -> None:
+    """The app is up: a code update that got this far is good (launcher.py counts failed starts)."""
+    try:
+        (updates_dir() / "starting").unlink()
+    except OSError:
+        pass
 
 
 def app_support_dir() -> Path:

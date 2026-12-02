@@ -58,7 +58,7 @@
     $$(".page").forEach((p) => p.classList.toggle("hidden", p.dataset.page !== name));
     clearInterval(logTimer);
     if (name === "general") renderGeneral();
-    if (name === "brain") refreshBrain();
+    if (name === "brain") { refreshBrain(); scanLocal(false); }
     if (name === "commands") renderCommands();
     if (name === "reminders") renderReminders();
     if (name === "logs") { refreshLogs(); logTimer = setInterval(refreshLogs, 1000); }
@@ -112,8 +112,8 @@
 
   $("#set-routing").onchange = async (e) => {
     const mode = e.target.value;
-    if (mode !== "cloud_only" && !(brain && brain.active_model)) {
-      toast("Download an offline brain first, then choose this.");
+    if (mode !== "cloud_only" && !(brain && (brain.active_model || (brain.custom || []).some((p) => p.local)))) {
+      toast("Download an offline brain or pick a local AI app first, then choose this.");
       e.target.value = brain.routing_mode;
       return;
     }
@@ -255,7 +255,7 @@
     $("#or-model").value = brain.openrouter_model || "";
     $("#custom-list").innerHTML = (brain.custom || []).length ? brain.custom.map((p) => `
       <div class="row" data-custom="${esc(p.id)}">
-        <span><b>${esc(p.name)}</b><small>${esc(p.model)} · ${esc(p.base_url)}${p.has_key ? "" : " · no key"}</small></span>
+        <span><b>${esc(p.name)}</b><small>${esc(p.model)} · ${esc(p.base_url)}${p.local ? " · runs locally" : p.has_key ? "" : " · no key"}</small></span>
         <span class="row-btns"><button class="btn ghost" data-test="${esc(p.id)}">Test</button><button class="btn ghost danger" data-remove>Remove</button></span>
       </div>`).join("") : `<p class="empty-row" style="border:0">Add any OpenAI-compatible service — OpenAI, Groq, DeepSeek, Mistral, Ollama, LM Studio…</p>`;
     $$("#custom-list [data-custom]").forEach((row) => {
@@ -274,6 +274,45 @@
   $("#or-model-save").onclick = async () => {
     await api.save_settings({ openrouter_model: $("#or-model").value });
     toast($("#or-model").value.trim() ? "OpenRouter model saved" : "Using the default OpenRouter model");
+  };
+
+  // ── Local AI apps (Ollama, LM Studio) ──
+  let localServers = [];
+  function renderLocal() {
+    $("#local-list").innerHTML = localServers.map((s, i) => {
+      const used = s.models.find((m) => m.in_use);
+      if (!s.running) return `<div class="row"><span><b>${esc(s.app)}</b><small>Not running on this Mac${s.get_url ? "" : " — check the address and that it accepts network connections"}</small></span>
+        ${s.get_url ? `<button class="btn ghost" data-url="${esc(s.get_url)}">Get ${esc(s.app)}</button>` : ""}</div>`;
+      if (!s.models.length) return `<div class="row"><span><b>${esc(s.app)}</b><small>Running, but it has no models yet${s.app === "Ollama" ? " — in Terminal: ollama pull llama3.2" : " — load a model in the app"}</small></span></div>`;
+      return `<div class="row" data-server="${i}"><span><b>${esc(s.app)} ${used ? `<span class="badge active">In use</span>` : ""}</b><small>${s.models.length} model${s.models.length > 1 ? "s" : ""} found · ${esc(s.base_url)}</small></span>
+        <span class="key-input"><select>${s.models.map((m) => `<option value="${esc(m.id)}" ${m.in_use ? "selected" : ""}>${esc(m.id)}${m.detail ? ` — ${esc(m.detail)}` : ""}</option>`).join("")}</select>
+        <button class="btn primary" data-use>Use</button></span></div>`;
+    }).join("");
+    $$("#local-list [data-url]").forEach((b) => (b.onclick = () => api.open_url(b.dataset.url)));
+    $$("#local-list [data-server]").forEach((row) => {
+      $("[data-use]", row).onclick = async () => {
+        const s = localServers[+row.dataset.server];
+        const r = await api.use_local_ai(s.app, s.base_url, $("select", row).value);
+        if (!r.ok) { toast(r.error); return; }
+        brain = r.brain; renderBrain(); setSideStatus(); scanLocal(false);
+        toast(`Aven now thinks with ${s.app} · ${$("select", row).value}`);
+      };
+    });
+  }
+  async function scanLocal(announce) {
+    const found = (await api.scan_local_ai("")).servers;
+    localServers = found.concat(localServers.filter((s) => !s.get_url && !found.some((f) => f.base_url === s.base_url)));
+    renderLocal();
+    if (announce) toast(found.some((s) => s.running) ? "Found a local AI app" : "No local AI app is running");
+  }
+  $("#local-scan").onclick = () => scanLocal(true);
+  $("#local-url-scan").onclick = async () => {
+    const url = $("#local-url").value.trim();
+    if (!url) return;
+    const s = (await api.scan_local_ai(url)).servers[0];
+    localServers = localServers.filter((x) => x.base_url !== s.base_url).concat([s]);
+    renderLocal();
+    toast(s.running ? `Found ${s.models.length} model${s.models.length === 1 ? "" : "s"}` : "Nothing answered at that address", 4000);
   };
 
   // ── Custom AI providers ──
@@ -488,7 +527,9 @@
     const r = await api.check_update();
     if (!r.ok) { st.textContent = r.error; return; }
     if (r.available) {
-      st.innerHTML = `<b class="ok-text">Aven ${esc(r.latest)} is available</b> — you have ${esc(r.current)}.`;
+      st.innerHTML = `<b class="ok-text">Aven ${esc(r.latest)} is available</b> — you have ${esc(r.current)}.<br>`
+        + (r.code_asset ? `Quick update · ${r.size_mb < 1 ? "under 1" : r.size_mb} MB · takes a few seconds`
+                        : `Full update · ${r.size_mb} MB download`);
       if (r.can_install) $("#update-install").classList.remove("hidden");
       else st.innerHTML += "<br>Running from source: update with git pull.";
     } else if (r.newer_without_download) {

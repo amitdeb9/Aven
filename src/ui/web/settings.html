@@ -108,6 +108,18 @@
         </div>
         <h2>Offline brains</h2>
         <div id="model-list"></div>
+        <div class="section-head">
+          <h2>Local AI apps</h2>
+          <button class="btn" id="local-scan">Scan again</button>
+        </div>
+        <p class="muted small section-note">Already use Ollama or LM Studio? Aven can use the models you have there — nothing to download twice, and nothing leaves your Mac.</p>
+        <div id="local-list" class="group"></div>
+        <div class="group">
+          <label class="row">
+            <span><b>On another computer</b><small>Ollama running elsewhere on your Wi-Fi — type its address</small></span>
+            <span class="key-input"><input id="local-url" type="text" placeholder="e.g. 192.168.1.20" autocomplete="off"><button class="btn" id="local-url-scan">Find</button></span>
+          </label>
+        </div>
         <h2>Cloud keys</h2>
         <div id="key-list" class="group"></div>
         <div class="group">

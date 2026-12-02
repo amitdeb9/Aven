@@ -34,9 +34,13 @@ echo "▶ Disk image"
 STAGE="$(mktemp -d)"
 cp -R dist/Aven.app "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
-hdiutil create -volname "Aven" -srcfolder "$STAGE" -ov -format UDZO "dist/$DMG_NAME" >/dev/null
+# ULMO = LZMA: a clearly smaller download than zlib (UDZO); needs macOS 10.15+, Aven needs 13
+hdiutil create -volname "Aven" -srcfolder "$STAGE" -ov -format ULMO "dist/$DMG_NAME" >/dev/null
 rm -rf "$STAGE"
 
 scripts/sign_and_notarize.sh notarize "dist/$DMG_NAME"
+
+echo "▶ Code update"
+PYTHON="$PYTHON" scripts/make_code_update.sh
 
 echo "✅ dist/Aven.app ($(du -sh dist/Aven.app | cut -f1))  dist/$DMG_NAME ($(du -sh "dist/$DMG_NAME" | cut -f1))"

@@ -79,3 +79,7 @@ jobs:
         run: |
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "Aven $GITHUB_REF_NAME" --notes "Download the .dmg for your Mac: Apple Silicon (M1–M4) or Intel."
           gh release upload "$GITHUB_REF_NAME" "dist/${{ matrix.dmg }}" --clobber
+          # The ~1 MB code update is the same for both chips; one job uploads it
+          if [ "${{ matrix.arch }}" = "arm64" ]; then
+            gh release upload "$GITHUB_REF_NAME" dist/Aven-code-*.zip --clobber
+          fi

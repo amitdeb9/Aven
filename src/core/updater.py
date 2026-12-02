@@ -1,10 +1,18 @@
 """Check GitHub Releases for a newer Aven and install it in place.
 
-Flow: latest release -> pick the .dmg for this Mac's chip -> download (SHA256
-checked against GitHub's digest) -> mount -> copy Aven.app to a staging folder ->
-a small helper script waits for Aven to quit, swaps the app and relaunches it.
+Two kinds of update:
+
+* Code update (seconds): most releases only change Aven's own code. The release
+  carries Aven-code-<runtime id>.zip (about 1 MB); when the id matches this app's
+  libraries it is unpacked into Application Support and launcher.py runs it from
+  there. Aven.app is not replaced, so macOS keeps its permissions.
+* Full update: latest release -> the .dmg for this Mac's chip -> download (SHA256
+  checked against GitHub's digest) -> mount -> copy Aven.app to a staging folder ->
+  a small helper script waits for Aven to quit, swaps the app and relaunches it.
 """
 
+import ast
+import importlib.util
 import hashlib
 import json
 import logging
@@ -16,6 +24,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+import zipfile
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
@@ -57,11 +66,17 @@ def check(arch: Optional[str] = None) -> Dict[str, Any]:
     latest = release.get("tag_name") or ""
     asset = next((a for a in release.get("assets", []) if a.get("name") == DMG_NAMES.get(arch)), None)
     newer = parse_version(latest) > parse_version(app_config.VERSION)
+    runtime = app_config.runtime_id()
+    code = next((a for a in release.get("assets", []) if runtime and a.get("name") == f"Aven-code-{runtime}.zip"), None)
     return {
         "current": app_config.VERSION,
         "latest": latest.lstrip("v"),
-        "available": bool(newer and asset),
-        "newer_without_download": bool(newer and not asset),
+        "available": bool(newer and (asset or code)),
+        "newer_without_download": bool(newer and not asset and not code),
+        # Small update: only Aven's code changed, the libraries in this app still fit
+        "code_asset": {"url": code["browser_download_url"], "size": code.get("size", 0),
+                       "sha256": (code.get("digest") or "").removeprefix("sha256:")} if code else None,
+        "size_mb": round((code or asset or {}).get("size", 0) / 1e6, 1),
         "notes": (release.get("body") or "")[:4000],
         "page": release.get("html_url"),
         "asset": {"url": asset["browser_download_url"], "size": asset.get("size", 0),
@@ -87,8 +102,9 @@ def install_target() -> Path:
     return Path("/Applications/Aven.app")
 
 
-def download(asset: Dict[str, Any], on_progress: Optional[ProgressCallback] = None) -> Path:
-    dest = Path(tempfile.mkdtemp(prefix="aven-update-")) / "Aven.dmg"
+def download(asset: Dict[str, Any], on_progress: Optional[ProgressCallback] = None,
+             name: str = "Aven.dmg") -> Path:
+    dest = Path(tempfile.mkdtemp(prefix="aven-update-")) / name
     req = urllib.request.Request(asset["url"], headers={"User-Agent": f"{app_config.APP_NAME}/{app_config.VERSION}"})
     sha = hashlib.sha256()
     total = int(asset.get("size") or 0)
@@ -96,7 +112,7 @@ def download(asset: Dict[str, Any], on_progress: Optional[ProgressCallback] = No
     with urllib.request.urlopen(req, timeout=30) as resp, open(dest, "wb") as f:
         total = total or int(resp.headers.get("Content-Length") or 0)
         while True:
-            chunk = resp.read(1024 * 1024)
+            chunk = resp.read1(256 * 1024)  # what has arrived: progress keeps moving on slow Wi-Fi
             if not chunk:
                 break
             f.write(chunk)
@@ -127,6 +143,91 @@ def stage(dmg: Path) -> Path:
         subprocess.run(["hdiutil", "detach", str(mount), "-quiet", "-force"], capture_output=True, timeout=60)
 
 
+# ── Code update ────────────────────────────────────────────
+
+def _missing_imports(code_dir: Path) -> list:
+    """Modules the new code imports that this app doesn't contain (then it needs the full update)."""
+    missing = set()
+    for path in (code_dir / "src").rglob("*.py"):
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        except SyntaxError as e:
+            raise UpdateError(f"The update is damaged ({path.name}: {e.msg}).") from e
+        # Only module-level imports: ones inside try/except or functions are optional by design
+        for node in tree.body:
+            names = []
+            if isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                names = [node.module]
+            for name in names:
+                top = name.split(".")[0]
+                if top in ("src", "__future__") or top in missing:
+                    continue
+                try:
+                    found = importlib.util.find_spec(top) is not None
+                except Exception:
+                    found = False
+                if not found:
+                    missing.add(top)
+    return sorted(missing)
+
+
+def install_code(info: Dict[str, Any], on_progress: Optional[ProgressCallback] = None,
+                 updates: Optional[Path] = None) -> Path:
+    """Download and unpack a code update; it takes effect the next time Aven starts."""
+    asset, version, runtime = info["code_asset"], info["latest"], app_config.runtime_id()
+    updates = updates or app_config.updates_dir()
+    archive = download(asset, on_progress, name="Aven-code.zip")
+    if on_progress:
+        on_progress({"state": "installing", "percent": 100})
+    final, tmp = updates / version, updates / f"{version}.tmp"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        tmp.mkdir(parents=True)
+        with zipfile.ZipFile(archive) as z:
+            for member in z.namelist():
+                if member.startswith(("/", "\\")) or ".." in Path(member).parts:
+                    raise UpdateError("The update contains an unsafe file path.")
+            z.extractall(tmp)
+        if (tmp / "runtime_id").read_text().strip() != runtime or (tmp / "version").read_text().strip() != version:
+            raise UpdateError("The update doesn't match this copy of Aven.")
+        if not (tmp / "src" / "main.py").is_file():
+            raise UpdateError("The update is incomplete.")
+        missing = _missing_imports(tmp)
+        if missing:
+            raise UpdateError(f"The update needs parts this app doesn't have ({', '.join(missing)}).")
+        shutil.rmtree(final, ignore_errors=True)
+        tmp.rename(final)
+        (final / ".complete").write_text("ok\n")
+        pointer = updates / "current.json.tmp"
+        pointer.write_text(json.dumps({"version": version, "runtime": runtime, "dir": version}))
+        os.replace(pointer, updates / "current.json")
+        (updates / "starting").unlink(missing_ok=True)
+    except (OSError, zipfile.BadZipFile) as e:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise UpdateError("Couldn't unpack the update.") from e
+    except UpdateError:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    finally:
+        shutil.rmtree(archive.parent, ignore_errors=True)
+    for old in updates.iterdir():  # earlier code updates are no longer needed
+        if old.is_dir() and old != final:
+            shutil.rmtree(old, ignore_errors=True)
+    log.info("Code update %s ready in %s", version, final)
+    return final
+
+
+def relaunch_after_exit(target: Path) -> None:
+    """Start a detached helper that reopens Aven once this process has exited."""
+    subprocess.Popen(
+        ["/bin/bash", "-c", f'while kill -0 {os.getpid()} 2>/dev/null; do sleep 0.2; done; open "{target}"'],
+        start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+
+
+# ── Full update ────────────────────────────────────────────
+
 def launch_swap_and_relaunch(staged: Path, target: Path) -> None:
     """Start a detached helper that replaces Aven.app once this process exits."""
     script = staged.parent / "apply_update.sh"
@@ -151,6 +252,14 @@ def install(info: Dict[str, Any], on_progress: Optional[ProgressCallback] = None
     """Download + stage the update and arm the swap. The caller must then quit Aven."""
     if not app_config.is_frozen():
         raise UpdateError("You're running Aven from source — update with git pull instead.")
+    if info.get("code_asset"):
+        try:
+            install_code(info, on_progress)
+            relaunch_after_exit(current_app_path() or install_target())
+            return install_target()
+        except Exception as e:
+            # Anything wrong with the small update: fall back to the full one
+            log.warning("Code update not possible (%s) — downloading the full update", e)
     if not info.get("asset"):
         raise UpdateError("No installer for this Mac in the latest release yet.")
     dmg = download(info["asset"], on_progress)

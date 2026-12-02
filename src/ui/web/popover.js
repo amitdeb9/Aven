@@ -50,7 +50,7 @@
       $("#brain-name").textContent = "Basic mode";
       $("#brain-sub").textContent = "Mac commands only — add an AI key or offline brain";
     } else {
-      $("#brain-name").textContent = brain.routing_mode === "cloud_only" || !name ? (brain.chain[0] || "Cloud AI") : name;
+      $("#brain-name").textContent = brain.first_label || name || "Cloud AI";
       $("#brain-sub").textContent = `${mode} · ${brain.pill === "Offline Ready" ? "runs on your Mac" : "online"}`;
     }
   }

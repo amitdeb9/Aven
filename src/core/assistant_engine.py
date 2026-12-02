@@ -1692,6 +1692,7 @@ class VoiceEngine:
         self.is_listening = False
         self.mic_muted    = False
         self.level        = 0.0     # live mic loudness (0..1) for the UI orb
+        self.hearing      = False   # real sound has arrived (a blocked microphone delivers pure silence)
         self.is_speaking  = threading.Event()
         self._tts_lock    = threading.Lock()
         self._tts_proc: Optional[subprocess.Popen] = None
@@ -2185,6 +2186,8 @@ class VoiceEngine:
                         # 0..1 loudness for the UI orb (smoothed)
                         frame = np.frombuffer(data, dtype=np.int16).astype(np.float32)
                         rms = float(np.sqrt(np.mean(frame * frame))) / 3000.0 if frame.size else 0.0
+                        if rms > 0 and not self.hearing:
+                            self.hearing = True
                         self.level = 0.7 * getattr(self, "level", 0.0) + 0.3 * min(rms, 1.0)
                         if self.is_speaking.is_set() or time.time() < self._mute_until:
                             # Never record Jarvis's own voice

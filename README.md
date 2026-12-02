@@ -50,6 +50,11 @@ curl -fsSL https://raw.githubusercontent.com/amitdeb9/jarvis/main/scripts/instal
 This installs Aven into `/Applications` and opens it for you — no `.dmg` to open by hand. Then just follow
 steps 2 and 3 below.
 
+**Updates take seconds.** Most releases only change Aven's own code, so the update is a download of
+under 1 MB instead of the whole app — from the Terminal command above or **Settings → About → Check for
+updates**. Because the app itself isn't replaced, macOS also keeps the permissions you gave it. The full
+installer (about 85 MB) is only needed when Aven's built-in libraries change.
+
 The installers are also published to [GitHub Packages](https://github.com/amitdeb9/jarvis/pkgs/container/aven)
 (`oras pull ghcr.io/amitdeb9/aven:latest`).
 
@@ -88,6 +93,13 @@ Choose how Aven thinks in **Settings → AI Brain**:
 - **Offline only** — 100% private, works without internet
 - **Offline first** — local brain for everyday commands, cloud for the rest
 - **Cloud first** — cloud normally, switches to the local brain when Wi-Fi drops
+
+### Already use Ollama or LM Studio?
+
+**Settings → AI Brain → Local AI apps** finds Ollama and LM Studio running on your Mac and lists the
+models you already have. Pick one and click **Use** — nothing is downloaded twice, and it counts as an
+offline brain (it works in **Offline only** mode). Ollama on another computer on your Wi-Fi works too:
+type its address under **On another computer**.
 
 ### Use your offline brain on other devices
 
@@ -131,7 +143,7 @@ The full list is in **Settings → Commands** and in [`assets/VOICE_COMMANDS.md`
 | What you see | Why | Fix |
 |---|---|---|
 | Nothing happens when you say “Hey Aven…” | **Listen for “Hey Aven”** is off | Settings → General → switch it on, or press <kbd>⌥</kbd> <kbd>Space</kbd> before speaking |
-| The panel says **Allow Microphone / Mac Control →** | macOS is blocking Aven — an update can reset this | Click the link; Aven clears the old entry and macOS asks again |
+| The panel says **Allow Microphone / Mac Control →** | macOS is blocking Aven — installing a new copy of the app can reset this | Click the link; Aven clears the old entry and macOS asks again |
 | Commands work but questions get a stock answer | No AI brain yet (“Basic mode”) | Settings → AI Brain → paste a free API key or download an offline brain |
 | Replies come late | Slow internet: the online voice takes too long | Nothing to do — after 5 s Aven answers with the Mac's own voice |
 
@@ -189,8 +201,13 @@ When running from source, API keys in a project `.env` are imported once (see [`
 
 ```bash
 .venv/bin/python -m pip install pyinstaller
-scripts/build_app.sh                 # → dist/Aven.app + dist/Aven-AppleSilicon-arm64.dmg
+scripts/build_app.sh                 # → dist/Aven.app + dist/Aven-AppleSilicon-arm64.dmg + dist/Aven-code-<id>.zip
 ```
+
+`Aven-code-<id>.zip` is the small update. `<id>` (from [`scripts/runtime_id.py`](scripts/runtime_id.py)) is a
+fingerprint of `requirements.txt`, `Aven.spec`, `launcher.py`, `entitlements.plist` and the llama-server
+version: an installed app takes the small update only when its id matches. Change one of those files and
+the next release is a full download for everyone.
 
 Pushing a `v*` tag runs [`build-macos.yml`](.github/workflows/build-macos.yml), which builds both
 installers and attaches them to the GitHub release. To sign and notarize, add these repository secrets:
@@ -209,7 +226,8 @@ permissions across updates** (ad-hoc builds lose them each time).
 
 | Path | What |
 |---|---|
-| [`src/main.py`](src/main.py) | App entry: window, menu bar icon, ⌥ Space |
+| [`launcher.py`](launcher.py) | What Aven.app starts: runs a downloaded code update if one fits, else the built-in code |
+| [`src/main.py`](src/main.py) | The app: window, menu bar icon, ⌥ Space |
 | [`src/core/`](src/core) | Assistant engine, LLM providers and routing, voice enrollment |
 | [`src/agents/`](src/agents), [`src/automation/`](src/automation) | Mac control agents and the reminder scheduler |
 | [`src/local_ai/`](src/local_ai) | Hardware detection, model catalog, downloader, llama-server manager |
