@@ -75,6 +75,7 @@
     $("#set-voice").value = s.tts_voice;
     $("#set-unload").value = String(s.auto_unload_minutes);
     $("#set-stt").value = s.stt_engine || "whisper";
+    showSttHint();
     $("#set-sens").value = s.mic_sensitivity || "normal";
     const perms = await api.get_permissions();
     const off = Object.entries(perms).filter(([, v]) => v !== "granted").map(([k]) => ({
@@ -89,7 +90,18 @@
     api.save_settings({ mic_sensitivity: e.target.value });
     toast({ high: "Aven will hear quieter voices", normal: "Normal sensitivity", low: "Aven will only react to you, close to the Mac" }[e.target.value]);
   };
-  $("#set-stt").onchange = (e) => { api.save_settings({ stt_engine: e.target.value }); toast(e.target.value === "whisper" ? "Using offline Whisper" : "Using Google first, Whisper when offline"); };
+  const STT_INFO = {
+    whisper: ["🔒 Offline · ~0.5 s per command · 140 MB one-time download", "Using Whisper Base (offline)"],
+    whisper_tiny: ["🔒 Offline · fastest · 75 MB one-time download", "Using Whisper Tiny (offline)"],
+    whisper_small: ["🔒 Offline · 2–4 s per command · 480 MB one-time download", "Using Whisper Small (offline)"],
+    google: ["🌐 Online · ~1 s per command · switches to offline Whisper without internet", "Using Google (online)"],
+  };
+  function showSttHint() { $("#stt-hint").textContent = (STT_INFO[$("#set-stt").value] || STT_INFO.whisper)[0]; }
+  $("#set-stt").onchange = (e) => {
+    api.save_settings({ stt_engine: e.target.value });
+    showSttHint();
+    toast((STT_INFO[e.target.value] || STT_INFO.whisper)[1]);
+  };
   $("#btn-perms").onclick = () => { showOnboarding(true); goStep(1); };
 
   // ── AI Brain ──

@@ -164,6 +164,18 @@ class BackgroundSpeechTests(unittest.TestCase):
         api.save_settings({"mic_sensitivity": "normal"})
         self.assertEqual(engine.Config.MIN_SPEECH_LEVEL, 300)
 
+    def test_voice_engine_setting(self):
+        from src.core import assistant_engine as engine
+        api = make_api()
+        api.save_settings({"stt_engine": "whisper_small"})
+        self.assertEqual((engine.Config.STT_MODEL, engine.Config.STT_ONLINE_FIRST), ("small.en", False))
+        api.save_settings({"stt_engine": "google"})
+        self.assertEqual((engine.Config.STT_MODEL, engine.Config.STT_ONLINE_FIRST), ("base.en", True))
+        api.save_settings({"stt_engine": "siri"})  # invalid -> ignored
+        self.assertEqual(config.load_settings()["stt_engine"], "google")
+        api.save_settings({"stt_engine": "whisper"})
+        self.assertEqual((engine.Config.STT_MODEL, engine.Config.STT_ONLINE_FIRST), ("base.en", False))
+
     def test_main_loop_skips_quiet_audio_unless_listening(self):
         import threading
         import time

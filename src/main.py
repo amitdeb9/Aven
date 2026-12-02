@@ -88,7 +88,7 @@ def main() -> None:
         threading.Thread(target=run, name="engine-boot", daemon=True).start()
 
     def watch_speech_model_download(ready: threading.Event) -> None:
-        """First launch downloads the Whisper model (~480 MB): show how far along it is."""
+        """First launch downloads the Whisper model (75–480 MB): show how far along it is."""
         hf_home = Path(os.environ.get("HF_HOME") or Path.home() / ".cache" / "huggingface")
         cache = Path(os.environ.get("HF_HUB_CACHE") or hf_home / "hub")
         while not ready.wait(1.0):
@@ -101,7 +101,7 @@ def main() -> None:
                 continue
             ui.engine_text = f"Downloading speech model ({mb:.0f} MB)"
             ui.emit("engine", state="downloading",
-                    message=f"Downloading the speech model — {mb:.0f} MB of about 480 MB. This only happens once.")
+                    message=f"Downloading the speech model — {mb:.0f} MB so far. This only happens once.")
 
     # ── Windows ──────────────────────────────────────────────
     # popover: frameless panel under the menu bar icon (like a native menu bar app)

@@ -376,7 +376,7 @@ class Api:
                 updates[key] = bool(updates[key])
         if "news_time" in updates and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(updates["news_time"])):
             updates.pop("news_time")
-        if updates.get("stt_engine") not in (None, "whisper", "google"):
+        if updates.get("stt_engine") not in (None, *app_config.STT_ENGINES):
             updates.pop("stt_engine")
         if updates.get("mic_sensitivity") not in (None, "high", "normal", "low"):
             updates.pop("mic_sensitivity")
@@ -392,6 +392,9 @@ class Api:
         if "launch_at_login" in updates:
             login_item.set_enabled(bool(updates["launch_at_login"]))
         apply_settings(settings)
+        if "stt_engine" in updates and self._ui._engine is not None:
+            # Load (or download, the first time) the new speech model now, not on the next command
+            threading.Thread(target=self._ui._engine.voice.ensure_whisper, name="stt-switch", daemon=True).start()
         if {"routing_mode", "active_model", "auto_unload_minutes", "openrouter_model"} & updates.keys():
             self._reconfigure_brain(settings)
         return settings
@@ -689,7 +692,9 @@ def apply_settings(settings: Dict[str, Any]) -> None:
     except Exception:
         return
     Config.WAKE_WORD_ENABLED = bool(settings.get("wake_word_enabled", True))
-    Config.STT_ONLINE_FIRST = settings.get("stt_engine") == "google"
+    stt_model, online_first = app_config.STT_ENGINES.get(settings.get("stt_engine"), app_config.STT_ENGINES["whisper"])
+    Config.STT_MODEL = stt_model
+    Config.STT_ONLINE_FIRST = online_first
     Config.MIN_SPEECH_LEVEL = Config.SENSITIVITY_LEVELS.get(settings.get("mic_sensitivity") or "normal", 300)
     Config.NEWS_TOPICS = settings.get("news_topics") or ""
     if settings.get("tts_voice"):

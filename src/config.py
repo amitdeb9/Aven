@@ -22,7 +22,7 @@ APP_NAME = "Aven"
 LOGGER_NAME = "aven"
 WAKE_WORD = "hey aven"
 BUNDLE_ID = "com.amitdeb9.aven"
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 GITHUB_REPO = "amitdeb9/jarvis"   # update checks read this repo's latest release
 
 LOCAL_LLM_HOST = "127.0.0.1"
@@ -34,6 +34,14 @@ ROUTING_OFFLINE_ONLY = "offline_only"
 ROUTING_LOCAL_FIRST = "local_first"
 ROUTING_CLOUD_FIRST = "cloud_first"
 ROUTING_MODES = (ROUTING_CLOUD_ONLY, ROUTING_OFFLINE_ONLY, ROUTING_LOCAL_FIRST, ROUTING_CLOUD_FIRST)
+
+# Speech recognition engines: id -> (Whisper model, try Google online first)
+STT_ENGINES = {
+    "whisper": ("base.en", False),         # Offline · fast (default)
+    "whisper_tiny": ("tiny.en", False),    # Offline · fastest, less accurate
+    "whisper_small": ("small.en", False),  # Offline · most accurate, slower
+    "google": ("base.en", True),           # Online · Google, offline Whisper when there's no internet
+}
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "onboarding_complete": False,
@@ -54,7 +62,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "idle_checkin": True, "idle_minutes": 20,
     "late_night_reminder": True,
     "news_briefing": True, "news_time": "09:00", "news_topics": "",
-    "stt_engine": "whisper",       # whisper = offline & private; google = online first, Whisper fallback
+    "stt_engine": "whisper",       # one of STT_ENGINES (Settings → Speech recognition)
     "mic_sensitivity": "normal",   # high = hears quiet/distant voices; low = only you, close to the Mac
     "logs_show_background": False, # Logs page hides ignored background speech unless switched on
     # AI brain extras

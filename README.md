@@ -37,7 +37,17 @@ control your Mac, search the web, or just answer a question.
 
 ## 📥 Download
 
-Get the latest installer from **[Releases](https://github.com/amitdeb9/jarvis/releases/latest)**:
+**Quickest — one Terminal command.** Downloads only the newest version for your Mac's chip:
+
+```bash
+# Install
+curl -fsSL https://raw.githubusercontent.com/amitdeb9/jarvis/main/scripts/install.sh | bash
+
+# Update to the latest version (does nothing if you're already up to date)
+curl -fsSL https://raw.githubusercontent.com/amitdeb9/jarvis/main/scripts/install.sh | bash -s update
+```
+
+Or get the installer yourself from **[Releases](https://github.com/amitdeb9/jarvis/releases/latest)**:
 
 | Your Mac | Download |
 |---|---|
@@ -73,6 +83,17 @@ Choose how Aven thinks in **Settings → AI Brain**:
 - **Offline first** — local brain for everyday commands, cloud for the rest
 - **Cloud first** — cloud normally, switches to the local brain when Wi-Fi drops
 
+## 🎙️ Voice engines
+
+Pick how Aven turns your voice into text in **Settings → General → Voice engine**. It switches instantly.
+
+| Engine | Works | Speed | Notes |
+|---|---|---|---|
+| **Whisper Base** (default) | 🔒 Offline | ~0.4 s | Private, good accuracy — 140 MB one-time download |
+| **Whisper Tiny** | 🔒 Offline | ~0.2 s | Fastest, less accurate — 75 MB |
+| **Whisper Small** | 🔒 Offline | ~1–3 s | Most accurate offline — 480 MB |
+| **Google** | 🌐 Online | ~1 s | Best with accents and names; uses Whisper Base when there's no internet |
+
 ## 🗣️ Try saying
 
 ```text
@@ -97,7 +118,7 @@ The full list is in **Settings → Commands** and in [`assets/VOICE_COMMANDS.md`
 
 ```mermaid
 flowchart LR
-    Mic["🎙️ Microphone<br/>VAD + wake word"] --> STT["Speech-to-text<br/>Google / Whisper"]
+    Mic["🎙️ Microphone<br/>VAD + wake word"] --> STT["Speech-to-text<br/>Whisper (offline) / Google (online)"]
     Hotkey["⌥ Space"] --> STT
     STT --> Intent["Intent parser<br/>rules + AI"]
     Intent --> Router{"AI router"}

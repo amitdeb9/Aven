@@ -198,7 +198,7 @@ class Config:
     TTS_RATE   = os.getenv("TTS_RATE", "+0%")                          # edge-tts rate, e.g. +10%
     TTS_FALLBACK_VOICE = os.getenv("TTS_FALLBACK_VOICE", "Daniel")     # macOS say voice used offline
     VOICE_RATE = int(os.getenv("VOICE_SPEED", "190"))                  # macOS say words-per-minute
-    STT_MODEL  = os.getenv("STT_MODEL", "small.en")  # .en model: noticeably better on accented English (offline fallback)
+    STT_MODEL  = os.getenv("STT_MODEL", "base.en")   # Whisper size, set from Settings → Speech recognition
     STT_LANGUAGE = os.getenv("STT_LANGUAGE", "en-IN")  # en-IN handles South Asian + Global English accents & names
     STT_ONLINE_FIRST = False   # True = try Google speech-to-text before offline Whisper (Settings → General)
     # Loudness a phrase must reach to be transcribed (Settings → Microphone sensitivity).
@@ -222,7 +222,7 @@ class Config:
     VAD_START_PROB     = float(os.getenv("VAD_START_PROB", "0.5"))    # prob to treat a frame as speech
     VAD_END_PROB       = float(os.getenv("VAD_END_PROB", "0.20"))     # low hysteresis so soft ending words aren't clipped
     PRE_ROLL_SECONDS   = float(os.getenv("PRE_ROLL_SECONDS", "0.5"))  # audio kept before speech starts (no clipped first word)
-    END_SILENCE_SECONDS = float(os.getenv("END_SILENCE_SECONDS", "1.0"))  # pause that ends a command
+    END_SILENCE_SECONDS = float(os.getenv("END_SILENCE_SECONDS", "0.7"))  # pause that ends a command (split commands are re-joined)
     MAX_UTTERANCE_SECONDS = float(os.getenv("MAX_UTTERANCE_SECONDS", "15"))
     MIN_UTTERANCE_SECONDS = float(os.getenv("MIN_UTTERANCE_SECONDS", "0.3"))  # min real speech (filters clicks/coughs)
     STT_THREADS        = int(os.getenv("STT_THREADS", "4"))  # M1 performance cores
@@ -1681,9 +1681,10 @@ class VoiceEngine:
         if not WhisperModel:
             raise RuntimeError("faster-whisper not installed")
 
-        device, compute = self._best_device()
-        self.whisper = WhisperModel(Config.STT_MODEL, device=device, compute_type=compute,
-                                    cpu_threads=Config.STT_THREADS)
+        self.whisper = None
+        self._whisper_name = ""
+        self._whisper_lock = threading.Lock()
+        self.ensure_whisper()
         # Voice lock (only-my-voice): lazily loaded on first is_boss() call
         self._speaker_enc = None
         self._speaker_profile = None
@@ -1709,9 +1710,22 @@ class VoiceEngine:
             self.vad = None
             logger.warning(f"Silero VAD unavailable ({e}) — falling back to energy detection")
 
-        logger.info(f"✅ Whisper ready: {Config.STT_MODEL} ({device}/{compute})")
-        if self._sr_recognizer:
+        if self._sr_recognizer and Config.STT_ONLINE_FIRST:
             logger.info(f"✅ Hybrid STT ready: Google Speech ({Config.STT_LANGUAGE}) primary + Whisper ({Config.STT_MODEL}) offline fallback")
+
+    def ensure_whisper(self):
+        """Load the Whisper size chosen in Settings (switches live; first use downloads it once)."""
+        with self._whisper_lock:
+            name = Config.STT_MODEL
+            if self.whisper is not None and self._whisper_name == name:
+                return self.whisper
+            t0 = time.time()
+            device, compute = self._best_device()
+            self.whisper = WhisperModel(name, device=device, compute_type=compute,
+                                        cpu_threads=Config.STT_THREADS)
+            self._whisper_name = name
+            logger.info(f"✅ Whisper ready: {name} ({device}/{compute}, loaded in {time.time() - t0:.1f}s)")
+            return self.whisper
 
     @staticmethod
     def _best_device() -> Tuple[str, str]:
@@ -1838,10 +1852,10 @@ class VoiceEngine:
             if not raw:
                 engine = "Whisper"
                 audio_np = self._prepare_audio(audio_bytes)
-                segments, info = self.whisper.transcribe(
+                segments, info = self.ensure_whisper().transcribe(
                     audio_np,
                     task="transcribe",
-                    language=None if Config.STT_MODEL.endswith(".en") else "en",
+                    language=None if self._whisper_name.endswith(".en") else "en",
                     beam_size=1,          # greedy: single decode pass — beam 5 + temp retries caused 8-17s STT
                     temperature=0.0,      # no temperature fallback retries (each retry = full re-decode)
                     vad_filter=True,      # trim silence/noise from captures before decoding (~2x on long clips)
@@ -2004,7 +2018,6 @@ class VoiceEngine:
         def _run():
             tmp_file = None
             with self._tts_lock:
-                self.is_speaking.set()
                 if self._tts_proc and self._tts_proc.poll() is None:
                     self._tts_proc.terminate()
                     self._tts_proc.wait()
@@ -2024,6 +2037,8 @@ class VoiceEngine:
                         return
                     if play_cmd is None:
                         play_cmd = self._say_cmd(text, Config.TTS_FALLBACK_VOICE, Config.VOICE_RATE)
+                    # Mic is deaf only while sound plays — not during the online voice synthesis
+                    self.is_speaking.set()
                     self._tts_proc = subprocess.Popen(
                         play_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                     )
@@ -2043,11 +2058,19 @@ class VoiceEngine:
         threading.Thread(target=_run, daemon=True).start()
         return True
 
+    def chime(self):
+        """Instant "I'm listening / done" sound — no speech delay, mic back on in 0.3s."""
+        self._mute_until = time.time() + 0.3
+        try:
+            subprocess.Popen(["afplay", "-v", "0.6", "/System/Library/Sounds/Tink.aiff"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
+
     def speak_sync(self, text: str) -> bool:
         text = text.strip()
         if not text:
             return False
-        self.is_speaking.set()
         tmp_file = None
         try:
             now = time.time()
@@ -2060,6 +2083,7 @@ class VoiceEngine:
                 )
                 try:
                     self._synthesize_edge(text, tmp_file)
+                    self.is_speaking.set()
                     subprocess.run(
                         ["afplay", tmp_file], check=False,
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -2068,6 +2092,7 @@ class VoiceEngine:
                 except Exception as e:
                     logger.warning(f"edge-tts unavailable ({e}) — using macOS voice")
             if not played:
+                self.is_speaking.set()
                 subprocess.run(
                     self._say_cmd(text, Config.TTS_FALLBACK_VOICE, Config.VOICE_RATE),
                     check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -2889,20 +2914,45 @@ class SystemControl:
         }
         app_name = aliases.get(clean_target, clean_target or name.strip())
         try:
-            script = f'''
-            tell application "{app_name}" to activate
-            delay 0.05
-            tell application "System Events" to keystroke "q" using {{command down}}
-            '''
-            r = subprocess.run(["osascript", "-e", script], capture_output=True, timeout=3)
-            if r.returncode == 0:
-                logger.info(f"Quit app via Command+Q: {app_name}")
+            apps = SystemControl._running_apps_named(app_name)
+            if apps is not None:
+                if not apps:
+                    logger.info(f"Quit app: {app_name} is not running")
+                    return False
+                # Ask each app to quit right away (no activate + ⌘Q round trip, never launches it)
+                for app in apps:
+                    app.terminate()
+                logger.info(f"Quit app: {app_name}")
                 return True
-            r2 = subprocess.run(["osascript", "-e", f'tell application "{app_name}" to quit'], capture_output=True, timeout=2)
-            return r2.returncode == 0
+            r = subprocess.run(["osascript", "-e", f'if application "{app_name}" is running then tell application "{app_name}" to quit'],
+                               capture_output=True, timeout=3)
+            return r.returncode == 0
         except Exception as e:
             logger.error(f"Quit app error: {e}")
             return False
+
+    @staticmethod
+    def _running_apps_named(app_name: str):
+        """Running apps whose name matches (exact, then fuzzy). None if AppKit is unavailable."""
+        try:
+            from AppKit import NSWorkspace
+        except ImportError:
+            return None
+        want = app_name.lower().strip()
+        apps = [a for a in NSWorkspace.sharedWorkspace().runningApplications()
+                if a.activationPolicy() == 0 and a.localizedName()]  # regular apps with a Dock icon
+        exact = [a for a in apps if a.localizedName().lower() == want]
+        if exact or not want:
+            return exact
+        starts = [a for a in apps if a.localizedName().lower().startswith(want)]
+        if starts:
+            return starts
+        if fuzz:
+            scored = [(fuzz.ratio(want, a.localizedName().lower()), a) for a in apps]
+            best = max(scored, key=lambda x: x[0], default=(0, None))
+            if best[0] >= 80:
+                return [best[1]]
+        return []
 
     @staticmethod
     def close_window(name: str = "") -> bool:
@@ -4616,12 +4666,12 @@ class CommandProcessor:
         if not target:
             self.voice.speak("Which application should I quit, Boss?")
             return
-        self.gui.log_message(f"🛑 Quitting {target} (Cmd+Q)", "JARVIS")
+        self.gui.log_message(f"🛑 Quitting {target}", "JARVIS")
         success = self.sys.quit_app(target)
         if success:
-            self.voice.speak(f"Quit {target}, Boss.")
+            self.voice.chime()  # instant confirmation, so the next command can be spoken right away
         else:
-            self.voice.speak(f"Couldn't quit {target}, Boss.")
+            self.voice.speak(f"{target} isn't open, Boss.")
 
     def _handle_close_window(self, intent: Intent):
         target = (intent.app_name or "").strip()
@@ -4655,14 +4705,11 @@ class CommandProcessor:
         self.sys.sleep_system()
 
     def _handle_quit(self):
-        if self._ask_confirm("Should I shut down, Boss?"):
-            self.voice.speak_sync("Goodbye Boss. It was a pleasure.")
-            llm = get_llm() if get_llm else None
-            if llm is not None and hasattr(llm, "shutdown"):
-                llm.shutdown()
-            self.gui._on_close()
-        else:
-            self.voice.speak("Still here, Boss.")
+        # Quit right away: a confirmation question + spoken goodbye made this take 5-15s
+        logger.info("Shutdown by voice")
+        self.voice.chime()
+        time.sleep(0.2)
+        self.gui._on_close()
 
     # ── AI Chat ───────────────────────────────────────────────
 
@@ -5239,8 +5286,7 @@ class Jarvis:
             self.gui.log_message("Message monitor not active", "SYS")
 
     def _on_quit_from_menu(self):
-        """Called when Quit is clicked in menu bar."""
-        self.voice.speak_sync("Goodbye Boss.")
+        """Called when Quit is clicked in menu bar — quits at once (no spoken goodbye)."""
         logger.info("Shutdown from menu bar")
         llm = get_llm() if get_llm else None
         if llm is not None and hasattr(llm, "shutdown"):
@@ -5283,7 +5329,7 @@ class Jarvis:
         self.active_mode = True
         self.active_since = time.time()
         self.gui.set_status("LISTENING")
-        self.voice.speak("Yes Boss?")
+        self.voice.chime()
 
     def _main_loop(self):
         while True:
@@ -5432,7 +5478,7 @@ class Jarvis:
         if has_wake and not cmd:
             self.active_mode = True
             self.active_since = time.time()
-            self.voice.speak_sync("Yes Boss.")
+            self.voice.chime()  # a spoken "Yes Boss" kept the mic deaf and swallowed the command
             self.gui.set_status("LISTENING")
             return
 

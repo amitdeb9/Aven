@@ -56,10 +56,16 @@
             <select id="set-voice"></select>
           </label>
           <label class="row">
-            <span><b>Speech recognition</b><small>How Aven turns your voice into text</small></span>
+            <span><b>Voice engine</b><small id="stt-hint">How Aven turns your voice into text</small></span>
             <select id="set-stt">
-              <option value="whisper">Offline — Whisper (private, works without internet)</option>
-              <option value="google">Online — Google first, Whisper if offline</option>
+              <optgroup label="Offline — private, works without internet">
+                <option value="whisper">Whisper Base — fast (recommended)</option>
+                <option value="whisper_tiny">Whisper Tiny — fastest, less accurate</option>
+                <option value="whisper_small">Whisper Small — most accurate, slower</option>
+              </optgroup>
+              <optgroup label="Online — needs internet">
+                <option value="google">Google — fast, best with accents</option>
+              </optgroup>
             </select>
           </label>
           <label class="row">
