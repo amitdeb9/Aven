@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Self-check for reminder phrasing. Run: python3 tests/check_reminder.py"""
+"""Self-check for reminder phrasing. Run: python3 tests/checks/check_reminder.py"""
 
 import os as _os, sys as _sys
-_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))))
 
 from src.core import assistant_engine as jarvis
 

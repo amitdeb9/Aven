@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Wake word ("Hey Aven") detection and stripping. Run: python3 tests/check_wake_word.py"""
+"""Wake word ("Hey Aven") detection and stripping. Run: python3 tests/checks/check_wake_word.py"""
 import os as _os, sys as _sys
-_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))))
 
 from src.core import assistant_engine as engine
 

@@ -1,6 +1,6 @@
 """Milestone 2 tests: routing modes and the offline model in the LLM fallback chain.
 
-Run from the project root:  python3 -m unittest discover -s tests -v
+Run from the project root:  python3 -m unittest discover -s tests/unit -t . -v
 """
 
 import os
@@ -10,7 +10,7 @@ import types
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("AVEN_HOME", tempfile.mkdtemp())
 
@@ -18,7 +18,7 @@ from src import config  # noqa: E402
 from src.core import llm_provider, llm_router  # noqa: E402
 from src.local_ai import downloader, hardware  # noqa: E402
 from src.local_ai.server_manager import LlamaServerManager  # noqa: E402
-from tests.test_local_ai import _fake_binary  # noqa: E402
+from tests.unit.test_local_ai import _fake_binary  # noqa: E402
 
 MODEL_ID = "qwen3.5-2b"
 

@@ -178,6 +178,8 @@ class Config:
     WAKE_ALTERNATIVES = ["avin", "aiven", "aaven", "ayven"]
     # Words that may introduce the name ("hey avon" → wake)
     WAKE_PREFIXES = ("hey", "hi", "hay", "ok", "okay", "hello")
+    # False = only listen after the global shortcut (Option+Space)
+    WAKE_WORD_ENABLED = True
 
     # API
     _RAW_KEY = os.getenv("GEMINI_API_KEY", "").strip().strip('"').strip("'")
@@ -1671,6 +1673,7 @@ class VoiceEngine:
         self._speaker_profile = None
         self.is_listening = False
         self.mic_muted    = False
+        self.level        = 0.0     # live mic loudness (0..1) for the UI orb
         self.is_speaking  = threading.Event()
         self._tts_lock    = threading.Lock()
         self._tts_proc: Optional[subprocess.Popen] = None
@@ -1934,10 +1937,17 @@ class VoiceEngine:
 
     @staticmethod
     def _synthesize_edge(text: str, out_file: str):
-        subprocess.run(
-            VoiceEngine._edge_cmd(text, out_file, Config.VOICE_NAME, Config.TTS_RATE),
-            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20,
-        )
+        if app_config.is_frozen():
+            # Inside Aven.app sys.executable is the app itself, so run edge-tts in-process.
+            import asyncio
+            import edge_tts
+            communicate = edge_tts.Communicate(text, Config.VOICE_NAME, rate=Config.TTS_RATE)
+            asyncio.run(asyncio.wait_for(communicate.save(out_file), timeout=20))
+        else:
+            subprocess.run(
+                VoiceEngine._edge_cmd(text, out_file, Config.VOICE_NAME, Config.TTS_RATE),
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20,
+            )
         if not os.path.exists(out_file) or os.path.getsize(out_file) == 0:
             raise RuntimeError("edge-tts produced no audio")
 
@@ -2069,6 +2079,8 @@ class VoiceEngine:
     def set_mic_muted(self, muted: bool):
         """Mute/unmute microphone without killing the background listener thread."""
         self.mic_muted = muted
+        if muted:
+            self.level = 0.0
 
     def start_listening(self, main_callback, confirmation_callback=None):
         if not pyaudio:
@@ -2102,6 +2114,10 @@ class VoiceEngine:
 
                     while self.is_listening and not self.mic_muted:
                         data = stream.read(Config.CHUNK_SIZE, exception_on_overflow=False)
+                        # 0..1 loudness for the UI orb (smoothed)
+                        frame = np.frombuffer(data, dtype=np.int16).astype(np.float32)
+                        rms = float(np.sqrt(np.mean(frame * frame))) / 3000.0 if frame.size else 0.0
+                        self.level = 0.7 * getattr(self, "level", 0.0) + 0.3 * min(rms, 1.0)
                         if self.is_speaking.is_set() or time.time() < self._mute_until:
                             # Never record Jarvis's own voice
                             if not muted:
@@ -4944,13 +4960,17 @@ class CommandProcessor:
 # ══════════════════════════════════════════════════════════════
 
 class Jarvis:
-    def __init__(self):
+    def __init__(self, gui=None):
         logger.info("=" * 70)
         logger.info("Aven — Voice Assistant Engine — Starting")
         logger.info("=" * 70)
 
-        # ── GUI: Menu Bar (preferred) or tkinter fallback ─────
-        if JarvisMenuBar and RUMPS_AVAILABLE:
+        # ── GUI: injected Aven UI, else Menu Bar, else tkinter fallback ─────
+        if gui is not None:
+            self.gui = gui
+            self._use_menubar = True
+            logger.info("✨ Using Aven UI")
+        elif JarvisMenuBar and RUMPS_AVAILABLE:
             self.gui = JarvisMenuBar()
             self._use_menubar = True
             logger.info("🍎 Using macOS menu bar mode")
@@ -5146,6 +5166,11 @@ class Jarvis:
         self.gui.log_message(f"⏰ {msg}", "JARVIS")
 
     def start(self):
+        self.start_services()
+        self.gui.run()
+
+    def start_services(self):
+        """Start listening and background workers without blocking (UI runs separately)."""
         logger.info("🚀 Aven starting")
         greeting = self._time_greeting()
         self.voice.speak(greeting)
@@ -5162,7 +5187,15 @@ class Jarvis:
 
         self.gui.set_status("IDLE")
         threading.Thread(target=self._main_loop, daemon=True, name="main_loop").start()
-        self.gui.run()
+
+    def activate(self):
+        """Global shortcut: listen for the next command without needing "Hey Aven"."""
+        if not self._mic_on:
+            self._on_mic_toggle(True)
+        self.active_mode = True
+        self.active_since = time.time()
+        self.gui.set_status("LISTENING")
+        self.voice.speak("Yes Boss?")
 
     def _main_loop(self):
         while True:
@@ -5208,7 +5241,7 @@ class Jarvis:
                 # ── STRICT WAKE WORD CHECK ("Jarvis" required) ──
                 # Only process or buffer if "Jarvis" was spoken (or within 8s after standalone "Jarvis")
                 in_followup = self.active_mode and (time.time() - self.active_since) <= 8.0
-                if not self._has_wake_word(text) and not in_followup:
+                if not (Config.WAKE_WORD_ENABLED and self._has_wake_word(text)) and not in_followup:
                     logger.info(f"🤫 Ignored (no 'Hey Aven' wake word): '{text}'")
                     self.gui.set_status("IDLE")
                     continue
@@ -5276,7 +5309,7 @@ class Jarvis:
 
     def _handle_text(self, text: str):
         """Route one complete, transcribed user utterance (strictly gated by 'Jarvis' wake word)."""
-        has_wake = self._has_wake_word(text)
+        has_wake = Config.WAKE_WORD_ENABLED and self._has_wake_word(text)
         in_followup = self.active_mode and (time.time() - self.active_since) <= 8.0
 
         if not has_wake and not in_followup:

@@ -1,0 +1,134 @@
+"""Aven entry point.
+
+Main thread (Cocoa): pywebview window, menu bar icon, Option+Space shortcut.
+Worker threads: the assistant engine (microphone, speech-to-text, AI, actions,
+voice output) boots in the background so the window appears immediately.
+
+Run from source:  python3 -m src.main
+"""
+
+import logging
+import os
+import sys
+import threading
+
+if __package__ in (None, ""):  # `python src/main.py` and the PyInstaller entry script
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from src import config as app_config  # noqa: E402
+
+log = logging.getLogger(app_config.LOGGER_NAME)
+
+PANEL_WIDTH, PANEL_HEIGHT = 400, 600
+
+
+def main() -> None:
+    app_config.load_environment()
+    settings = app_config.load_settings()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)-8s | %(message)s")
+    if settings.get("save_logs"):
+        app_config.setup_logging()
+
+    import webview
+    from PyObjCTools import AppHelper
+
+    from src.ui.bridge import Api, AvenUI, apply_settings, quit_app
+
+    ui = AvenUI()
+    boot_lock = threading.Lock()
+    booted = {"started": False}
+
+    def boot_engine() -> None:
+        with boot_lock:
+            if booted["started"]:
+                return
+            booted["started"] = True
+
+        def run() -> None:
+            try:
+                ui.emit("engine", state="starting")
+                from src.core.assistant_engine import Jarvis
+                apply_settings(app_config.load_settings())
+                engine = Jarvis(gui=ui)
+                ui.attach_engine(engine)
+                engine.start_services()
+                ui.emit("engine", state="ready", brain=api.brain_status())
+            except Exception as e:
+                log.exception("Engine failed to start")
+                ui.emit("engine", state="error", message=str(e))
+
+        threading.Thread(target=run, name="engine-boot", daemon=True).start()
+
+    def activate_app() -> None:
+        from AppKit import NSApp
+        NSApp.activateIgnoringOtherApps_(True)
+
+    def show_window() -> None:
+        ui.visible = True
+        window.show()
+        AppHelper.callAfter(activate_app)
+
+    def hide_window() -> None:
+        ui.visible = False
+        window.hide()
+
+    def toggle_window() -> None:
+        hide_window() if ui.visible else show_window()
+
+    def on_hotkey() -> None:
+        show_window()
+        if ui._engine is not None:
+            ui._engine.activate()
+
+    api = Api(ui, start_engine=boot_engine, show_window=show_window, hide_window=hide_window)
+
+    x = None
+    try:
+        screen = webview.screens[0]
+        x = screen.width - PANEL_WIDTH - 16
+    except Exception:
+        pass
+    window = webview.create_window(
+        app_config.APP_NAME,
+        url=str(app_config.resource_path("src/ui/web/index.html")),
+        js_api=api,
+        width=PANEL_WIDTH, height=PANEL_HEIGHT, x=x, y=36,
+        resizable=False, frameless=True, easy_drag=False, on_top=True,
+        background_color="#0B0E14",
+    )
+    ui.attach_window(window)
+
+    def on_closing() -> bool:
+        hide_window()  # Cmd+W hides the panel; Quit lives in the menu bar
+        return False
+
+    window.events.closing += on_closing
+
+    def setup_native() -> None:
+        from AppKit import NSApp
+        from src.macos import hotkey, status_item
+
+        NSApp.setActivationPolicy_(1)  # accessory: menu bar app, no Dock icon
+        status_item.install({
+            "toggle": toggle_window,
+            "show": show_window,
+            "settings": lambda: (show_window(), ui.emit("navigate", view="settings")),
+            "mic": ui.toggle_mic,
+            "quit": lambda: quit_app(ui),
+        })
+        try:
+            hotkey.GlobalHotkey(settings.get("hotkey", "option+space"), on_hotkey).register()
+        except hotkey.HotkeyError as e:
+            log.warning("Global shortcut unavailable: %s", e)
+            ui.emit("notice", text=f"Shortcut unavailable: {e}")
+
+    def on_started() -> None:
+        AppHelper.callAfter(setup_native)
+        if app_config.load_settings().get("onboarding_complete"):
+            boot_engine()  # first launch waits until onboarding grants the microphone
+
+    webview.start(on_started, gui="cocoa", debug=bool(os.environ.get("AVEN_DEBUG")))
+
+
+if __name__ == "__main__":
+    main()

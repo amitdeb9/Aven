@@ -1,0 +1,20 @@
+# Aven runtime
+numpy
+pyaudio                      # needs PortAudio: brew install portaudio
+faster-whisper               # offline speech-to-text + Silero VAD
+SpeechRecognition            # Google speech-to-text (online, tried first)
+rapidfuzz
+edge-tts
+openai                       # OpenAI-compatible client for cloud providers
+pyautogui
+Pillow
+colorama
+pywebview>=5
+rumps                        # legacy menu bar (used only by the old engine entry point)
+pyobjc-framework-Cocoa
+pyobjc-framework-AVFoundation
+pyobjc-framework-Quartz
+pyobjc-framework-WebKit
+
+# Development
+python-dotenv

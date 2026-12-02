@@ -1,6 +1,6 @@
 """Milestone 2 tests: permissions, global shortcut parsing/registration, launch at login.
 
-Run from the project root:  python3 -m unittest discover -s tests -v
+Run from the project root:  python3 -m unittest discover -s tests/unit -t . -v
 """
 
 import os
@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 os.environ.setdefault("AVEN_HOME", tempfile.mkdtemp())
 
 from src.macos import hotkey, login_item, permissions  # noqa: E402

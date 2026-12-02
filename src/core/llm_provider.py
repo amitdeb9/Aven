@@ -97,6 +97,19 @@ class LLMConfig:
         if p.strip()
     ]
 
+    @classmethod
+    def reload_keys(cls):
+        """Re-read API keys from the environment (after they change in Aven settings)."""
+        def clean(name: str) -> str:
+            return os.getenv(name, "").strip().strip('"').strip("'")
+        cls.OPENROUTER_API_KEY = clean("OPENROUTER_API_KEY")
+        cls.GROK_API_KEY = clean("GROK_API_KEY")
+        cls.OMNIROUTE_API_KEY = clean("OMNIROUTE_API_KEY")
+        raw = clean("GEMINI_API_KEY")
+        if raw.startswith("YAIza"):
+            raw = raw[1:]
+        cls.GEMINI_API_KEY = raw if raw and not raw.lower().startswith("your_key") and len(raw) > 15 else ""
+
 
 class LLMProvider:
     """

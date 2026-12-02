@@ -1,6 +1,6 @@
 """Milestone 1 tests: config storage, hardware tiers, downloader, llama-server lifecycle.
 
-Run from the project root:  python3 -m unittest discover -s tests -v
+Run from the project root:  python3 -m unittest discover -s tests/unit -t . -v
 """
 
 import hashlib
@@ -14,7 +14,7 @@ import time
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 _tmp_home = tempfile.TemporaryDirectory()
@@ -191,7 +191,7 @@ class DownloaderTests(unittest.TestCase):
 
 def _fake_binary(directory: Path) -> Path:
     script = directory / "llama-server"
-    script.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{ROOT / "tests" / "fake_llama_server.py"}" "$@"\n')
+    script.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{ROOT / "tests" / "unit" / "fake_llama_server.py"}" "$@"\n')
     script.chmod(0o755)
     return script
 

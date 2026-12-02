@@ -12,8 +12,8 @@ from typing import List, Optional
 
 from src.config import BUNDLE_ID, bundle_root, is_frozen
 
-# Development entry point; Milestone 3 switches this to src.main
-DEV_ENTRY_MODULE = "src.core.assistant_engine"
+# Development entry point (packaged builds open Aven.app instead)
+DEV_ENTRY_MODULE = "src.main"
 
 
 def launch_agents_dir() -> Path:

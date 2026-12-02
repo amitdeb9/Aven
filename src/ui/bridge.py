@@ -1,0 +1,416 @@
+"""Python <-> JavaScript bridge for the Aven window.
+
+Two halves:
+  * AvenUI  — the `gui` object the assistant engine talks to (set_status,
+              log_message, ...). It forwards everything to the web page.
+  * Api     — methods the web page calls through `window.pywebview.api`.
+
+Python pushes events to the page with window.avenEvent({type, ...}).
+Attributes that start with "_" are hidden from pywebview's JS API on purpose.
+"""
+
+import json
+import logging
+import os
+import re
+import threading
+import time
+from typing import Any, Callable, Dict, List, Optional
+
+from src import config as app_config
+from src.local_ai import downloader, hardware
+from src.macos import login_item, permissions
+
+log = logging.getLogger(f"{app_config.LOGGER_NAME}.ui")
+
+# Voices offered in Settings (Edge neural voices), with plain-English labels
+VOICES = [
+    ("en-IN-PrabhatNeural", "Prabhat — Indian English, male"),
+    ("en-IN-NeerjaNeural", "Neerja — Indian English, female"),
+    ("en-US-AndrewNeural", "Andrew — American English, male"),
+    ("en-US-AvaNeural", "Ava — American English, female"),
+    ("en-GB-RyanNeural", "Ryan — British English, male"),
+    ("en-GB-SoniaNeural", "Sonia — British English, female"),
+    ("en-AU-WilliamNeural", "William — Australian English, male"),
+]
+
+# Cloud providers the onboarding / settings screens accept keys for
+CLOUD_KEYS = {
+    "gemini": ("GEMINI_API_KEY", "Google Gemini", "https://aistudio.google.com/app/apikey"),
+    "openrouter": ("OPENROUTER_API_KEY", "OpenRouter", "https://openrouter.ai/keys"),
+    "grok": ("GROK_API_KEY", "xAI Grok", "https://console.x.ai"),
+}
+
+# Engine status text -> orb state
+_THINKING = {"PROCESSING", "THINKING", "ACTIVE", "SEEING", "RUNNING CMD", "READING PAGE",
+             "SENDING", "COMPUTER USE"}
+
+
+def orb_state(status: str, speaking: bool, mic_on: bool) -> str:
+    if speaking:
+        return "speaking"
+    if not mic_on or status == "MIC OFF":
+        return "muted"
+    if status == "LISTENING":
+        return "listening"
+    if status in _THINKING:
+        return "thinking"
+    return "idle"
+
+
+def parse_commands(markdown: str) -> List[Dict[str, Any]]:
+    """VOICE_COMMANDS.md tables -> [{category, items: [{phrases, action}]}]."""
+    categories: List[Dict[str, Any]] = []
+    current: Optional[Dict[str, Any]] = None
+    for line in markdown.splitlines():
+        heading = re.match(r"^##\s+(.*)$", line)
+        if heading:
+            title = re.sub(r"^[^\w]*\s*(?:\d+\.\s*)?", "", heading.group(1)).strip()
+            current = {"category": title, "items": []}
+            categories.append(current)
+            continue
+        if current is None or not line.startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) < 2 or set(cells[0]) <= set(":- ") or cells[0].lower() == "voice command":
+            continue
+        phrases = re.findall(r"`([^`]+)`", cells[0]) or [cells[0]]
+        action = re.sub(r"[`*]", "", cells[1]).strip()
+        current["items"].append({"phrases": phrases, "action": action})
+    return [c for c in categories if c["items"]]
+
+
+class AvenUI:
+    """GUI adapter for the assistant engine; renders into the pywebview window."""
+
+    def __init__(self):
+        self._window = None
+        self._loaded = threading.Event()
+        self._status = "STARTING"
+        self._mic_on = True
+        self._engine = None
+        self._mic_callback: Optional[Callable[[bool], None]] = None
+        self._quit_callback: Optional[Callable[[], None]] = None
+        self._state_thread: Optional[threading.Thread] = None
+        self.visible = True
+
+    # ── Wiring ──
+
+    def attach_window(self, window) -> None:
+        self._window = window
+        window.events.loaded += self._loaded.set
+
+    def attach_engine(self, engine) -> None:
+        self._engine = engine
+        if self._state_thread is None:
+            self._state_thread = threading.Thread(target=self._push_state_loop, name="ui-state", daemon=True)
+            self._state_thread.start()
+
+    def emit(self, event_type: str, **payload: Any) -> None:
+        """Send an event to the page (safe from any thread; dropped before the page loads)."""
+        if not self._window or not self._loaded.is_set():
+            return
+        payload["type"] = event_type
+        try:
+            self._window.evaluate_js(f"window.avenEvent && window.avenEvent({json.dumps(payload)})")
+        except Exception:
+            log.debug("evaluate_js failed", exc_info=True)
+
+    def _push_state_loop(self) -> None:
+        last = None
+        while True:
+            time.sleep(0.08)
+            engine = self._engine
+            if not engine or not self.visible:
+                continue
+            voice = engine.voice
+            state = orb_state(self._status, voice.is_speaking.is_set(), self._mic_on)
+            level = round(float(getattr(voice, "level", 0.0)), 2)
+            if (state, level) != last:
+                last = (state, level)
+                self.emit("orb", state=state, level=level)
+
+    # ── Interface used by the engine (same as the old menu bar) ──
+
+    def set_status(self, text: str, color: str = "") -> None:
+        self._status = text
+
+    def log_message(self, message: str, source: str = "SYS") -> None:
+        self.emit("transcript", text=message, source={"USER": "user", "JARVIS": "aven"}.get(source, "system"))
+
+    def set_mic_state(self, on: bool) -> None:
+        self._mic_on = on
+        self.emit("mic", on=on)
+
+    def set_agent_status(self, agent_name: str, online: bool) -> None:
+        pass
+
+    def set_mic_callback(self, callback: Callable[[bool], None]) -> None:
+        self._mic_callback = callback
+
+    def set_quit_callback(self, callback: Callable[[], None]) -> None:
+        self._quit_callback = callback
+
+    def set_mute_calls_callback(self, callback) -> None:
+        pass
+
+    def set_screenshot_callback(self, callback) -> None:
+        pass
+
+    def set_dnd_callback(self, callback) -> None:
+        pass
+
+    def toggle_mic(self) -> bool:
+        if self._mic_callback:
+            self._mic_callback(not self._mic_on)
+        else:
+            self.set_mic_state(not self._mic_on)
+        return self._mic_on
+
+    def run(self) -> None:
+        raise RuntimeError("AvenUI is driven by src.main; call engine.start_services() instead")
+
+    def _on_close(self) -> None:
+        """Engine-initiated quit (e.g. "Hey Aven, quit yourself")."""
+        quit_app(self)
+
+
+def quit_app(ui: Optional[AvenUI] = None) -> None:
+    if ui and ui._quit_callback:
+        try:
+            ui._quit_callback()
+        except Exception:
+            log.exception("Quit callback failed")
+    try:
+        from src.core.llm_provider import get_llm
+        llm = get_llm()
+        if hasattr(llm, "shutdown"):
+            llm.shutdown()
+    except Exception:
+        pass
+    os._exit(0)
+
+
+class Api:
+    """Methods callable from JavaScript as window.pywebview.api.<name>(...)."""
+
+    def __init__(self, ui: AvenUI, start_engine: Callable[[], None],
+                 show_window: Callable[[], None], hide_window: Callable[[], None]):
+        self._ui = ui
+        self._start_engine = start_engine
+        self._show = show_window
+        self._hide = hide_window
+        self._hw = hardware.detect()
+        self._catalog = hardware.load_catalog()
+        self._downloads: Dict[str, downloader.ModelDownloader] = {}
+        self._last_progress = 0.0
+
+    # ── App ──
+
+    def bootstrap(self) -> Dict[str, Any]:
+        settings = app_config.load_settings()
+        return {
+            "app": app_config.APP_NAME,
+            "version": app_config.VERSION,
+            "settings": settings,
+            "hardware": {"label": self._hw.label, "ram_gb": self._hw.ram_gb, "arch": self._hw.arch},
+            "voices": [{"id": v, "label": label} for v, label in VOICES],
+            "providers": [{"id": k, "label": v[1], "url": v[2]} for k, v in CLOUD_KEYS.items()],
+            "engine_ready": self._ui._engine is not None,
+            "brain": self.brain_status(),
+        }
+
+    def start_engine(self) -> bool:
+        self._start_engine()
+        return True
+
+    def hide_window(self) -> None:
+        self._hide()
+
+    def toggle_mic(self) -> bool:
+        return self._ui.toggle_mic()
+
+    def quit(self) -> None:
+        threading.Timer(0.1, quit_app, args=(self._ui,)).start()
+
+    def open_url(self, url: str) -> None:
+        if url.startswith("https://"):
+            import subprocess
+            subprocess.run(["open", url], check=False)
+
+    # ── Permissions ──
+
+    def get_permissions(self) -> Dict[str, str]:
+        return permissions.check_permissions()
+
+    def request_permission(self, name: str) -> Dict[str, str]:
+        status = permissions.check_permissions().get(name)
+        if name == "microphone" and status == permissions.NOT_DETERMINED:
+            permissions.request_microphone()
+        elif name == "automation" and status != permissions.GRANTED:
+            if permissions.request_automation() == permissions.DENIED:
+                permissions.open_settings("automation")
+        elif status != permissions.GRANTED:
+            permissions.open_settings(name)
+        return permissions.check_permissions()
+
+    # ── Settings ──
+
+    def get_settings(self) -> Dict[str, Any]:
+        return app_config.load_settings()
+
+    def save_settings(self, updates: Dict[str, Any]) -> Dict[str, Any]:
+        allowed = {"wake_word_enabled", "launch_at_login", "tts_voice", "auto_unload_minutes",
+                   "routing_mode", "active_model", "onboarding_complete"}
+        updates = {k: v for k, v in (updates or {}).items() if k in allowed}
+        if "auto_unload_minutes" in updates:
+            updates["auto_unload_minutes"] = max(1, min(120, int(updates["auto_unload_minutes"])))
+        if updates.get("routing_mode") not in (None, *app_config.ROUTING_MODES):
+            updates.pop("routing_mode")
+        settings = app_config.save_settings(updates)
+        if "launch_at_login" in updates:
+            login_item.set_enabled(bool(updates["launch_at_login"]))
+        apply_settings(settings)
+        if {"routing_mode", "active_model", "auto_unload_minutes"} & updates.keys():
+            self._reconfigure_brain(settings)
+        return settings
+
+    def complete_onboarding(self) -> None:
+        app_config.save_settings({"onboarding_complete": True})
+
+    def get_commands(self) -> List[Dict[str, Any]]:
+        try:
+            text = app_config.resource_path("assets/VOICE_COMMANDS.md").read_text(encoding="utf-8")
+        except OSError:
+            return []
+        return parse_commands(text)
+
+    # ── AI brain ──
+
+    def brain_status(self) -> Dict[str, Any]:
+        from src.core.llm_router import LOCAL_PROVIDER
+        settings = app_config.load_settings()
+        catalog = hardware.annotate_catalog(self._catalog, self._hw)
+        for tier in catalog["tiers"]:
+            for model in tier["models"]:
+                dl = self._downloads.get(model["id"])
+                if downloader.is_downloaded(model):
+                    model["download"] = {"state": downloader.DONE, "percent": 100.0}
+                elif dl:
+                    model["download"] = dl.status()
+                else:
+                    part = downloader.model_path(model).with_name(model["file"] + ".part")
+                    got = part.stat().st_size if part.exists() else 0
+                    model["download"] = {"state": downloader.PAUSED if got else downloader.IDLE,
+                                         "percent": round(100.0 * got / model["size_bytes"], 1)}
+                model["size_gb"] = round(model["size_bytes"] / 1e9, 1)
+        llm = self._llm()
+        chain = [c["name"] for c in llm.candidates] if llm else []
+        keys = {k: bool(app_config.get_secret(v[0]) or os.environ.get(v[0])) for k, v in CLOUD_KEYS.items()}
+        if chain and chain[0] == LOCAL_PROVIDER:
+            pill = "Offline Ready"
+        elif chain:
+            pill = "Online"
+        else:
+            pill = "Basic mode"
+        return {"catalog": catalog, "routing_mode": settings["routing_mode"],
+                "active_model": settings["active_model"], "keys": keys, "chain": chain, "pill": pill}
+
+    def set_api_key(self, provider: str, key: str) -> Dict[str, Any]:
+        if provider not in CLOUD_KEYS:
+            return {"ok": False, "error": "Unknown provider"}
+        env_name = CLOUD_KEYS[provider][0]
+        key = (key or "").strip()
+        app_config.set_secret(env_name, key)
+        if key:
+            os.environ[env_name] = key
+        else:
+            os.environ.pop(env_name, None)
+        from src.core.llm_provider import LLMConfig
+        LLMConfig.reload_keys()
+        self._reconfigure_brain(app_config.load_settings())
+        return {"ok": True, "brain": self.brain_status()}
+
+    def download_model(self, model_id: str, confirmed: bool = False) -> Dict[str, Any]:
+        model = hardware.find_model(self._catalog, model_id)
+        if not model:
+            return {"ok": False, "error": "Unknown model"}
+        warning = hardware.ram_warning(model, self._hw)
+        if warning and not confirmed:
+            return {"ok": False, "confirm": warning}
+        dl = self._downloads.get(model_id)
+        if dl is None or dl.state in (downloader.ERROR, downloader.IDLE):
+            dl = downloader.ModelDownloader(model, on_progress=self._on_progress)
+            self._downloads[model_id] = dl
+        dl.start()
+        return {"ok": True}
+
+    def pause_download(self, model_id: str) -> None:
+        dl = self._downloads.get(model_id)
+        if dl:
+            dl.pause()
+
+    def delete_model(self, model_id: str) -> Dict[str, Any]:
+        model = hardware.find_model(self._catalog, model_id)
+        if not model:
+            return self.brain_status()
+        dl = self._downloads.pop(model_id, None)
+        if dl:
+            dl.delete()
+        else:
+            downloader.delete_model(model)
+        settings = app_config.load_settings()
+        if settings["active_model"] == model_id:
+            settings = app_config.save_settings({"active_model": None, "routing_mode": app_config.ROUTING_CLOUD_ONLY})
+            self._reconfigure_brain(settings)
+        return self.brain_status()
+
+    def use_model(self, model_id: str) -> Dict[str, Any]:
+        """Make a downloaded model the offline brain and switch routing to use it."""
+        model = hardware.find_model(self._catalog, model_id)
+        if not model or not downloader.is_downloaded(model):
+            return {"ok": False, "error": "Download this brain first."}
+        settings = app_config.load_settings()
+        mode = settings["routing_mode"]
+        if mode == app_config.ROUTING_CLOUD_ONLY:
+            has_key = any(self.brain_status()["keys"].values())
+            mode = app_config.ROUTING_LOCAL_FIRST if has_key else app_config.ROUTING_OFFLINE_ONLY
+        settings = app_config.save_settings({"active_model": model_id, "routing_mode": mode})
+        self._reconfigure_brain(settings)
+        return {"ok": True, "brain": self.brain_status()}
+
+    # ── Internals ──
+
+    @staticmethod
+    def _llm():
+        try:
+            from src.core.llm_provider import get_llm
+            return get_llm()
+        except Exception:
+            return None
+
+    def _reconfigure_brain(self, settings: Dict[str, Any]) -> None:
+        llm = self._llm()
+        if llm is not None and hasattr(llm, "reconfigure"):
+            llm.reconfigure(settings)
+        self._ui.emit("brain", brain=self.brain_status())
+
+    def _on_progress(self, status: Dict[str, Any]) -> None:
+        now = time.monotonic()
+        final = status["state"] in (downloader.DONE, downloader.ERROR, downloader.PAUSED)
+        if final or now - self._last_progress > 0.3:
+            self._last_progress = now
+            self._ui.emit("download", **status)
+        if status["state"] == downloader.DONE and not app_config.load_settings()["active_model"]:
+            self.use_model(status["model_id"])  # first brain becomes active automatically
+
+
+def apply_settings(settings: Dict[str, Any]) -> None:
+    """Push settings that the engine reads live into its Config."""
+    try:
+        from src.core.assistant_engine import Config
+    except Exception:
+        return
+    Config.WAKE_WORD_ENABLED = bool(settings.get("wake_word_enabled", True))
+    if settings.get("tts_voice"):
+        Config.VOICE_NAME = settings["tts_voice"]

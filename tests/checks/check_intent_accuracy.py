@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Intent accuracy corpus — realistic speech + garbled STT forms seen in logs.
-Run: python3 tests/check_intent_accuracy.py   (must stay >= 95%)
+Run: python3 tests/checks/check_intent_accuracy.py   (must stay >= 95%)
 
 Each case: (utterance, expected rule-based action). Internal action names are
 canonical; aliases that the dispatcher handles identically are asserted as the
@@ -8,7 +8,7 @@ action it actually returns (e.g. 'mute mic' -> discord_mute, 'motivate me' -> qu
 """
 
 import os as _os, sys as _sys
-_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))))
 
 from src.core import assistant_engine as jarvis
 
