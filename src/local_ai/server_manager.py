@@ -35,6 +35,9 @@ WATCHDOG_INTERVAL = 5.0
 
 StatusCallback = Callable[[str], None]
 
+# llama-server is on loopback: never route these requests through a system/HTTP proxy
+LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
 
 class LocalServerError(Exception):
     pass
@@ -210,23 +213,37 @@ class LlamaServerManager:
     def _wait_healthy(self) -> None:
         deadline = time.monotonic() + self.startup_timeout
         url = f"http://{self.host}:{self.port}/health"
+        last_error = "no response"
         while time.monotonic() < deadline:
             if self._proc is None or self._proc.poll() is not None:
                 code = self._proc.returncode if self._proc else None
+                self._log_server_tail(f"exited with code {code}")
                 self.stop()
                 raise LocalServerError(f"The offline brain stopped while starting (exit code {code}).")
             try:
-                with urllib.request.urlopen(url, timeout=2) as resp:
+                with LOOPBACK_OPENER.open(url, timeout=2) as resp:
                     if resp.status == 200:
                         log.info("llama-server healthy on port %s", self.port)
                         return
             except urllib.error.HTTPError as e:
+                last_error = f"HTTP {e.code}"
                 e.close()  # 503 while the model is still loading
-            except (urllib.error.URLError, OSError):
-                pass  # not listening yet
+            except (urllib.error.URLError, OSError) as e:
+                last_error = repr(e)  # not listening yet
             time.sleep(0.2)
+        self._log_server_tail(f"not healthy after {self.startup_timeout:.0f}s (last: {last_error})")
         self.stop()
         raise LocalServerError("The offline brain took too long to start.")
+
+    def _log_server_tail(self, reason: str, lines: int = 20) -> None:
+        """Put the end of llama-server.log into Aven's log to explain a failed start."""
+        if self._log_file:
+            self._log_file.flush()
+        try:
+            tail = (logs_dir() / "llama-server.log").read_text(errors="replace").splitlines()[-lines:]
+        except OSError:
+            tail = []
+        log.warning("llama-server %s on port %s. Last output:\n%s", reason, self.port, "\n".join(tail))
 
     # ── Idle watchdog ──
 

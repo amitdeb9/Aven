@@ -20,7 +20,7 @@ from typing import Any, Callable, Dict, List, Optional
 from src import config as app_config
 from src.core.llm_provider import LLMProvider
 from src.local_ai import downloader, hardware
-from src.local_ai.server_manager import LlamaServerManager
+from src.local_ai.server_manager import LOOPBACK_OPENER, LlamaServerManager
 
 logger = logging.getLogger("aven")
 
@@ -55,7 +55,7 @@ class LocalChatClient:
                 headers={"Content-Type": "application/json"},
             )
             try:
-                with urllib.request.urlopen(req, timeout=LOCAL_REQUEST_TIMEOUT) as resp:
+                with LOOPBACK_OPENER.open(req, timeout=LOCAL_REQUEST_TIMEOUT) as resp:
                     data = json.load(resp)
             except urllib.error.HTTPError as e:
                 detail = e.read().decode("utf-8", "replace")[:200]
