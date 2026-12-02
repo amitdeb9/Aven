@@ -128,3 +128,60 @@ class CustomProviderTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BackgroundSpeechTests(unittest.TestCase):
+    def test_ignored_phrase_hides_its_heard_line(self):
+        import logging
+        buf = bridge.LogBuffer()
+        lg = logging.getLogger("aven.test.bg")
+        lg.addHandler(buf)
+        lg.setLevel(logging.INFO)
+        lg.info("Heard: 'go to the store'", extra={"aven_kind": "heard", "aven_text": "go to the store"})
+        first = buf.since(0)
+        self.assertEqual(first[-1]["kind"], "heard")
+        lg.info("Ignored: 'go to the store'", extra={"aven_kind": "background", "aven_text": "go to the store"})
+        update = buf.since(first[-1]["id"])
+        self.assertEqual([l["kind"] for l in update], ["background", "background"])  # re-tagged + new line
+        self.assertNotIn("said", update[0])
+        lg.info("Heard: 'hey aven open safari'", extra={"aven_kind": "heard", "aven_text": "hey aven open safari"})
+        self.assertEqual(buf.since(update[-1]["id"])[-1]["kind"], "heard")
+        lg.removeHandler(buf)
+
+    def test_speech_level_and_sensitivity_setting(self):
+        import numpy as np
+        from src.core import assistant_engine as engine
+        quiet = (np.random.default_rng(0).normal(0, 80, 16000)).astype(np.int16).tobytes()
+        loud = (np.sin(np.linspace(0, 2000, 16000)) * 3000).astype(np.int16).tobytes()
+        lq, ll = engine.VoiceEngine.speech_level(quiet), engine.VoiceEngine.speech_level(loud)
+        self.assertLess(lq, engine.Config.SENSITIVITY_LEVELS["normal"])
+        self.assertGreater(ll, engine.Config.SENSITIVITY_LEVELS["low"])
+        api = make_api()
+        api.save_settings({"mic_sensitivity": "low"})
+        self.assertEqual(engine.Config.MIN_SPEECH_LEVEL, 800)
+        api.save_settings({"mic_sensitivity": "loud!"})  # invalid -> ignored
+        self.assertEqual(config.load_settings()["mic_sensitivity"], "low")
+        api.save_settings({"mic_sensitivity": "normal"})
+        self.assertEqual(engine.Config.MIN_SPEECH_LEVEL, 300)
+
+    def test_main_loop_skips_quiet_audio_unless_listening(self):
+        import threading
+        import time
+        import numpy as np
+        from src.core import assistant_engine as engine
+        j = engine.Jarvis.__new__(engine.Jarvis)
+        j.main_queue, j._mic_on, j.active_mode, j.active_since = __import__("queue").Queue(), True, False, 0.0
+        j._pending_text, j._pending_time, j.gui = "", 0.0, bridge.AvenUI()
+        heard = []
+        j.voice = types.SimpleNamespace(is_boss=lambda a: True, speech_level=engine.VoiceEngine.speech_level,
+                                        transcribe=lambda a: heard.append(1) or "", should_ignore=lambda t: False)
+        engine.Config.MIN_SPEECH_LEVEL = 300
+        threading.Thread(target=j._main_loop, daemon=True).start()
+        quiet = (np.random.default_rng(1).normal(0, 60, 16000)).astype(np.int16).tobytes()
+        j.main_queue.put(quiet)
+        time.sleep(0.3)
+        self.assertEqual(heard, [], "background murmur must not reach speech-to-text")
+        j.active_mode, j.active_since = True, time.time()  # just said "Hey Aven" / pressed ⌥ Space
+        j.main_queue.put(quiet)
+        time.sleep(0.3)
+        self.assertEqual(heard, [1], "after the wake word, even quiet speech is transcribed")

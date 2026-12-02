@@ -63,6 +63,14 @@
             </select>
           </label>
           <label class="row">
+            <span><b>Microphone sensitivity</b><small>Lower it if Aven picks up TV or people talking nearby</small></span>
+            <select id="set-sens">
+              <option value="high">High — hears quiet voices</option>
+              <option value="normal">Normal</option>
+              <option value="low">Low — only you, close to the Mac</option>
+            </select>
+          </label>
+          <label class="row">
             <span><b>Free memory after</b><small>Unloads the offline brain when it isn’t being used</small></span>
             <select id="set-unload">
               <option value="2">2 minutes</option><option value="5">5 minutes</option>
@@ -171,6 +179,8 @@
         <div class="page-head">
           <h1>Logs</h1>
           <div class="logs-tools">
+            <label class="logs-save"><span>Show background speech</span>
+              <span class="switch"><input type="checkbox" id="logs-bg"><i></i></span></label>
             <label class="logs-save"><span>Save to file</span>
               <span class="switch"><input type="checkbox" id="logs-save"><i></i></span></label>
             <button class="btn" id="logs-reveal">Show file</button>

@@ -75,6 +75,7 @@
     $("#set-voice").value = s.tts_voice;
     $("#set-unload").value = String(s.auto_unload_minutes);
     $("#set-stt").value = s.stt_engine || "whisper";
+    $("#set-sens").value = s.mic_sensitivity || "normal";
     const perms = await api.get_permissions();
     const off = Object.entries(perms).filter(([, v]) => v !== "granted").map(([k]) => ({
       microphone: "Microphone", accessibility: "Mac Control", automation: "App Automation" }[k]));
@@ -84,6 +85,10 @@
   $("#set-login").onchange = (e) => api.save_settings({ launch_at_login: e.target.checked });
   $("#set-voice").onchange = (e) => api.save_settings({ tts_voice: e.target.value });
   $("#set-unload").onchange = (e) => api.save_settings({ auto_unload_minutes: +e.target.value });
+  $("#set-sens").onchange = (e) => {
+    api.save_settings({ mic_sensitivity: e.target.value });
+    toast({ high: "Aven will hear quieter voices", normal: "Normal sensitivity", low: "Aven will only react to you, close to the Mac" }[e.target.value]);
+  };
   $("#set-stt").onchange = (e) => { api.save_settings({ stt_engine: e.target.value }); toast(e.target.value === "whisper" ? "Using offline Whisper" : "Using Google first, Whisper when offline"); };
   $("#btn-perms").onclick = () => { showOnboarding(true); goStep(1); };
 
@@ -444,16 +449,23 @@
   async function refreshLogs() {
     const res = await api.get_logs(lastLogId);
     $("#logs-save").checked = res.save_logs;
+    $("#logs-bg").checked = res.show_background;
     const list = $("#log-list");
+    list.classList.toggle("hide-bg", !res.show_background);
     if (!res.lines.length) {
       if (!lastLogId) list.innerHTML = `<p class="empty">Nothing logged yet.</p>`;
       return;
     }
     const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
     if (!lastLogId) list.innerHTML = "";
-    list.insertAdjacentHTML("beforeend", res.lines.map((l) => `<p class="${esc(l.level)}">${esc(l.text)}</p>`).join(""));
+    for (const l of res.lines) {
+      const existing = l.id <= lastLogId && list.querySelector(`p[data-id="${l.id}"]`);
+      if (existing) { existing.dataset.kind = l.kind; continue; }  // re-tagged as background
+      if (l.id <= lastLogId) continue;
+      list.insertAdjacentHTML("beforeend", `<p class="${esc(l.level)}" data-id="${l.id}" data-kind="${esc(l.kind)}">${esc(l.text)}</p>`);
+    }
     while (list.children.length > 1000) list.firstChild.remove();
-    lastLogId = res.lines[res.lines.length - 1].id;
+    lastLogId = Math.max(lastLogId, ...res.lines.map((l) => l.id));
     if (atBottom) list.scrollTop = list.scrollHeight;
   }
   $("#logs-copy").onclick = () => {
@@ -468,6 +480,10 @@
   $("#logs-clear").onclick = async () => { await api.clear_logs(); lastLogId = 0; $("#log-list").innerHTML = `<p class="empty">Cleared.</p>`; };
   $("#logs-reveal").onclick = () => api.reveal_logs();
   $("#logs-save").onchange = (e) => api.set_save_logs(e.target.checked);
+  $("#logs-bg").onchange = (e) => {
+    api.save_settings({ logs_show_background: e.target.checked });
+    $("#log-list").classList.toggle("hide-bg", !e.target.checked);
+  };
 
   // ── About ──
   $$(".about-links a").forEach((a) => (a.onclick = (ev) => { ev.preventDefault(); api.open_url(a.dataset.url); }));

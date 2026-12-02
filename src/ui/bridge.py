@@ -77,13 +77,25 @@ class LogBuffer(logging.Handler):
             text = self.format(record)
         except Exception:
             return
+        kind = getattr(record, "aven_kind", "")
+        said = getattr(record, "aven_text", None)
         with self._lock_buf:
-            self._lines.append({"id": self._next_id, "level": record.levelname.lower(), "text": text})
+            if kind == "background" and said is not None:
+                # The phrase was logged as "Heard" before Aven decided to ignore it: hide that too
+                for line in reversed(list(self._lines)[-6:]):
+                    if line.get("said") == said and line["kind"] == "heard":
+                        line["kind"] = "background"
+                        line["changed"] = self._next_id
+                        break
+            self._lines.append({"id": self._next_id, "level": record.levelname.lower(), "text": text,
+                                "kind": kind or "info", "said": said})
             self._next_id += 1
 
     def since(self, last_id: int = 0) -> List[Dict[str, Any]]:
+        """Lines added (or re-tagged as background) after last_id."""
         with self._lock_buf:
-            return [line for line in self._lines if line["id"] > last_id]
+            return [{k: v for k, v in line.items() if k != "said"} for line in self._lines
+                    if line["id"] > last_id or line.get("changed", 0) > last_id]
 
     def clear(self) -> None:
         with self._lock_buf:
@@ -351,7 +363,7 @@ class Api:
     def save_settings(self, updates: Dict[str, Any]) -> Dict[str, Any]:
         allowed = {"wake_word_enabled", "launch_at_login", "tts_voice", "auto_unload_minutes",
                    "routing_mode", "active_model", "onboarding_complete", "openrouter_model", "news_time",
-                   "stt_engine", "news_topics",
+                   "stt_engine", "news_topics", "mic_sensitivity", "logs_show_background",
                    *self.REMINDER_SWITCHES, *self.REMINDER_MINUTES}
         updates = {k: v for k, v in (updates or {}).items() if k in allowed}
         if "auto_unload_minutes" in updates:
@@ -366,6 +378,10 @@ class Api:
             updates.pop("news_time")
         if updates.get("stt_engine") not in (None, "whisper", "google"):
             updates.pop("stt_engine")
+        if updates.get("mic_sensitivity") not in (None, "high", "normal", "low"):
+            updates.pop("mic_sensitivity")
+        if "logs_show_background" in updates:
+            updates["logs_show_background"] = bool(updates["logs_show_background"])
         if "news_topics" in updates:
             updates["news_topics"] = str(updates["news_topics"]).strip()[:120]
         if "openrouter_model" in updates:
@@ -385,6 +401,7 @@ class Api:
     def get_logs(self, since_id: int = 0) -> Dict[str, Any]:
         settings = app_config.load_settings()
         return {"lines": LOG_BUFFER.since(int(since_id or 0)), "save_logs": bool(settings.get("save_logs")),
+                "show_background": bool(settings.get("logs_show_background")),
                 "file": str(app_config.logs_dir() / "aven.log")}
 
     def clear_logs(self) -> None:
@@ -673,6 +690,7 @@ def apply_settings(settings: Dict[str, Any]) -> None:
         return
     Config.WAKE_WORD_ENABLED = bool(settings.get("wake_word_enabled", True))
     Config.STT_ONLINE_FIRST = settings.get("stt_engine") == "google"
+    Config.MIN_SPEECH_LEVEL = Config.SENSITIVITY_LEVELS.get(settings.get("mic_sensitivity") or "normal", 300)
     Config.NEWS_TOPICS = settings.get("news_topics") or ""
     if settings.get("tts_voice"):
         Config.VOICE_NAME = settings["tts_voice"]

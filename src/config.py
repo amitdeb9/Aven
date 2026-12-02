@@ -55,6 +55,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "late_night_reminder": True,
     "news_briefing": True, "news_time": "09:00", "news_topics": "",
     "stt_engine": "whisper",       # whisper = offline & private; google = online first, Whisper fallback
+    "mic_sensitivity": "normal",   # high = hears quiet/distant voices; low = only you, close to the Mac
+    "logs_show_background": False, # Logs page hides ignored background speech unless switched on
     # AI brain extras
     "openrouter_model": "",        # empty = default model
     "custom_providers": [],        # [{id, name, base_url, model}] — keys live in secrets.json

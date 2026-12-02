@@ -172,6 +172,8 @@ button.card:hover { background: var(--glass-hi); }
 .log-list p.warning { color: var(--amber); }
 .log-list p.error, .log-list p.critical { color: var(--red); }
 .log-list .empty { color: var(--muted); font-family: -apple-system, sans-serif; }
+.log-list p[data-kind="background"] { color: #6E7687; }
+.log-list.hide-bg p[data-kind="background"] { display: none; }
 .about { text-align: center; padding-top: 40px; }
 .about-icon { width: 96px; height: 96px; }
 .about h1 { margin: 6px 0 2px; }

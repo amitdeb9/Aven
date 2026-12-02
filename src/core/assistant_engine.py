@@ -201,6 +201,10 @@ class Config:
     STT_MODEL  = os.getenv("STT_MODEL", "small.en")  # .en model: noticeably better on accented English (offline fallback)
     STT_LANGUAGE = os.getenv("STT_LANGUAGE", "en-IN")  # en-IN handles South Asian + Global English accents & names
     STT_ONLINE_FIRST = False   # True = try Google speech-to-text before offline Whisper (Settings → General)
+    # Loudness a phrase must reach to be transcribed (Settings → Microphone sensitivity).
+    # Distant voices / TV are quieter than someone talking at the Mac. 0 = hear everything.
+    MIN_SPEECH_LEVEL = 300
+    SENSITIVITY_LEVELS = {"high": 0, "normal": 300, "low": 800}
     VOICE_LOCK = os.getenv("VOICE_LOCK", "0") == "1"   # 1 = obey only the enrolled voice (voice_profile.npz)
     VOICE_MATCH_THRESHOLD = float(os.getenv("VOICE_MATCH_THRESHOLD", "0.70"))
     NEWS_BRIEFING_TIME = os.getenv("NEWS_BRIEFING_TIME", "09:00")  # daily auto-briefing time, HH:MM
@@ -1734,6 +1738,17 @@ class VoiceEngine:
         pad = np.zeros(int(0.25 * Config.SAMPLE_RATE), dtype=np.float32)
         return np.concatenate([pad, audio, pad])
 
+    @staticmethod
+    def speech_level(audio_bytes: bytes) -> int:
+        """Loudness of a phrase: 90th percentile of 32 ms frame RMS (ignores the quiet gaps)."""
+        samples = np.frombuffer(audio_bytes, dtype=np.int16).astype(np.float32)
+        n = len(samples) // Config.CHUNK_SIZE
+        if n == 0:
+            return 0
+        frames = samples[: n * Config.CHUNK_SIZE].reshape(n, Config.CHUNK_SIZE)
+        rms = np.sqrt(np.mean(frames * frames, axis=1))
+        return int(np.percentile(rms, 90))
+
     def is_boss(self, audio_bytes: bytes) -> bool:
         """Voice lock: True if the utterance matches the enrolled voice profile.
         Fails OPEN when VOICE_LOCK=0, no profile exists, or fingerprinting fails,
@@ -1849,7 +1864,9 @@ class VoiceEngine:
             text = raw.lower()
             if text:
                 text = self._fix_common_errors(text)
-            logger.info(f"🗣️ Heard [{engine}]: '{raw}' → '{text}' ({dur:.1f}s audio, STT {time.time() - t0:.2f}s)")
+            logger.info(f"🗣️ Heard [{engine}]: '{raw}' → '{text}' ({dur:.1f}s audio, STT {time.time() - t0:.2f}s, "
+                        f"volume {getattr(self, 'last_level', 0)})",
+                        extra={"aven_kind": "heard" if text else "background", "aven_text": text})
             # Filter out hallucinations (very short or classic noise phrases)
             if len(text) <= 2 or text in self._HALLUCINATIONS:
                 return ""
@@ -1858,7 +1875,8 @@ class VoiceEngine:
             prompt_norm = self._fix_common_errors(self._STT_PROMPT.lower())
             hotwords_norm = self._fix_common_errors(self._STT_HOTWORDS.lower())
             if len(text.split()) >= 7 and (text in prompt_norm or text in hotwords_norm):
-                logger.info(f"🫥 Dropped (Whisper repeating its hint, not speech): '{text}'")
+                logger.info(f"🫥 Dropped (Whisper repeating its hint, not speech): '{text}'",
+                            extra={"aven_kind": "background", "aven_text": text})
                 return ""
             return text
         except Exception as e:
@@ -5293,6 +5311,16 @@ class Jarvis:
                     self.gui.set_status("LISTENING" if self.active_mode else "IDLE")
                     continue
 
+                # ── Too quiet → distant voices / TV, skip before speech-to-text ──
+                level = self.voice.speech_level(audio)
+                self.voice.last_level = level
+                listening_for_command = self.active_mode and (time.time() - self.active_since) <= 8.0
+                if level < Config.MIN_SPEECH_LEVEL and not listening_for_command:
+                    logger.info(f"🔈 Too quiet — skipped background sound (volume {level} < {Config.MIN_SPEECH_LEVEL})",
+                                extra={"aven_kind": "background"})
+                    self.gui.set_status("IDLE")
+                    continue
+
                 text = self.voice.transcribe(audio)
 
                 if not text:
@@ -5312,7 +5340,8 @@ class Jarvis:
                 # Only process or buffer if "Jarvis" was spoken (or within 8s after standalone "Jarvis")
                 in_followup = self.active_mode and (time.time() - self.active_since) <= 8.0
                 if not (Config.WAKE_WORD_ENABLED and self._has_wake_word(text)) and not in_followup:
-                    logger.info(f"🤫 Ignored (no 'Hey Aven' wake word): '{text}'")
+                    logger.info(f"🤫 Ignored (no 'Hey Aven' wake word): '{text}'",
+                                extra={"aven_kind": "background", "aven_text": text})
                     self.gui.set_status("IDLE")
                     continue
 
