@@ -37,6 +37,7 @@ jobs:
           VERSION="${TAG#v}"
           echo "${{ github.token }}" | oras login ghcr.io -u "${{ github.actor }}" --password-stdin
           cd dmg
+          FILES=(); for f in *.dmg; do FILES+=("$f:application/x-apple-diskimage"); done
           oras push "$IMAGE:$VERSION,latest" \
             --artifact-type application/vnd.aven.installer \
             --annotation "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
@@ -44,4 +45,4 @@ jobs:
             --annotation "org.opencontainers.image.description=Aven voice assistant for macOS — installers for Apple Silicon and Intel" \
             --annotation "org.opencontainers.image.version=$VERSION" \
             --annotation "org.opencontainers.image.licenses=MIT" \
-            *.dmg:application/x-apple-diskimage
+            "${FILES[@]}"
