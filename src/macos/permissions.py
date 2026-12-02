@@ -11,7 +11,7 @@ import struct
 import subprocess
 from typing import Callable, Dict, Optional
 
-from src.config import LOGGER_NAME
+from src.config import BUNDLE_ID, LOGGER_NAME, is_frozen
 
 log = logging.getLogger(f"{LOGGER_NAME}.permissions")
 
@@ -108,6 +108,57 @@ def request_automation() -> str:
     """Make sure System Events is running, then trigger the automation prompt."""
     subprocess.run(["open", "-g", "-b", AUTOMATION_TARGET], capture_output=True, timeout=10)
     return automation_status(ask=True)
+
+
+# ── Repair ─────────────────────────────────────────────────
+
+_TCC_SERVICES = {"microphone": "Microphone", "accessibility": "Accessibility", "automation": "AppleEvents"}
+
+
+def forget(permission: str) -> bool:
+    """Drop macOS's saved answer for Aven so it can be asked again.
+
+    After an update signed differently, System Settings can still show Aven as allowed
+    while macOS refuses it; the stale entry has to go before a new one can be made.
+    Only in the installed app — from source the bundle id belongs to Python.
+    """
+    service = _TCC_SERVICES.get(permission)
+    if not service or not is_frozen():
+        return False
+    try:
+        return subprocess.run(["tccutil", "reset", service, BUNDLE_ID], capture_output=True, timeout=10).returncode == 0
+    except Exception:
+        log.debug("tccutil reset failed", exc_info=True)
+        return False
+
+
+def request_accessibility() -> bool:
+    """Add Aven to the Accessibility list and show macOS's "open System Settings" prompt.
+
+    Returns False when the prompt couldn't be shown (the caller opens Settings instead).
+    """
+    ax, cf = _load("ApplicationServices"), _load("CoreFoundation")
+    if ax is None or cf is None:
+        return False
+    try:
+        key = ctypes.c_void_p.in_dll(ax, "kAXTrustedCheckOptionPrompt")
+        true = ctypes.c_void_p.in_dll(cf, "kCFBooleanTrue")
+        cf.CFDictionaryCreate.restype = ctypes.c_void_p
+        cf.CFDictionaryCreate.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+                                          ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]
+        options = cf.CFDictionaryCreate(
+            None, ctypes.byref(key), ctypes.byref(true), 1,
+            ctypes.addressof(ctypes.c_char.in_dll(cf, "kCFTypeDictionaryKeyCallBacks")),
+            ctypes.addressof(ctypes.c_char.in_dll(cf, "kCFTypeDictionaryValueCallBacks")))
+        ax.AXIsProcessTrustedWithOptions.restype = ctypes.c_bool
+        ax.AXIsProcessTrustedWithOptions.argtypes = [ctypes.c_void_p]
+        ax.AXIsProcessTrustedWithOptions(options)
+        cf.CFRelease.argtypes = [ctypes.c_void_p]
+        cf.CFRelease(options)
+        return True
+    except Exception:
+        log.debug("Accessibility prompt unavailable", exc_info=True)
+        return False
 
 
 # ── Combined ───────────────────────────────────────────────

@@ -189,11 +189,27 @@ class DownloaderTests(unittest.TestCase):
             while dl.downloaded < 512 * 1024:
                 time.sleep(0.01)
             api.pause_download("test")
+            self.assertEqual(dl.state, downloader.PAUSED, "card shows paused the moment you click")
             self.assertEqual(dl.wait(10), downloader.PAUSED)
             part = self.dir / "test.gguf.part"
             size = part.stat().st_size
             time.sleep(0.5)
             self.assertEqual(part.stat().st_size, size, "file must stop growing after Pause")
+            self.assertEqual(dl.status()["speed_mb_s"], 0)
+
+            # Pause → Resume → Pause → Resume in quick succession, then it must finish intact
+            for _ in range(3):
+                api.download_model("test", confirmed=True)
+                self.assertEqual(dl.state, downloader.DOWNLOADING)
+                time.sleep(0.01)
+                api.pause_download("test")
+                self.assertEqual(dl.state, downloader.PAUSED)
+            _RangeHandler.throttle = 0.0
+            api.download_model("test", confirmed=True)
+            self.assertIs(api._downloads["test"], dl)
+            self.assertEqual(dl.wait(20), downloader.DONE, dl.error)
+            self.assertEqual((self.dir / "test.gguf").read_bytes(), PAYLOAD)
+            self.assertLessEqual(sum(t.name == "download-test" for t in threading.enumerate()), 1)
         finally:
             bridge.hardware.find_model, bridge.downloader.ModelDownloader = orig_find, orig_cls
 

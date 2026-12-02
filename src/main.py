@@ -95,6 +95,7 @@ def main() -> None:
                 ready.set()
                 ui.engine_text = "Ready"
                 ui.emit("engine", state="ready", brain=api.brain_status())
+                report_health()
             except Exception as e:
                 ready.set()
                 log.exception("Engine failed to start")
@@ -102,6 +103,26 @@ def main() -> None:
                 ui.emit("engine", state="error", message=str(e))
 
         threading.Thread(target=run, name="engine-boot", daemon=True).start()
+
+    def report_health() -> None:
+        """Log what macOS allows, and ask again when an update reset the permissions.
+
+        macOS ties permissions to the app's signature. A build with a different signature
+        starts with them switched off, even though System Settings still shows Aven as allowed.
+        """
+        from src.ui.bridge import health_status
+        health = health_status()
+        log.info("🔐 Permissions: %s · “Hey Aven” listening: %s",
+                 ", ".join(f"{k}={v}" for k, v in health["permissions"].items()), "on" if health["wake"] else "OFF")
+        ui.emit("health", **health)
+        current = app_config.load_settings()
+        updated = current.get("last_run_version") != app_config.VERSION
+        if updated:
+            app_config.save_settings({"last_run_version": app_config.VERSION})
+        mic_blocked = health["permissions"]["microphone"] != "granted"
+        if current.get("onboarding_complete") and (mic_blocked or (updated and health["missing"])):
+            log.warning("Missing permissions: %s — opening the permissions screen", ", ".join(health["missing"]))
+            open_settings("permissions")
 
     def watch_speech_model_download(ready: threading.Event) -> None:
         """First launch downloads the Whisper model (75–480 MB): show how far along it is."""

@@ -6,6 +6,7 @@
   let micOn = true;
   let orbState = "idle";
   let brain = null;
+  let health = { wake: true, missing: [] };
 
   const TITLES = {
     idle: "Ready", listening: "Listening…", thinking: "Thinking…", speaking: "Speaking", muted: "Microphone off",
@@ -23,10 +24,18 @@
     } else {
       title = TITLES[micOn ? orbState : "muted"]; cls = micOn ? (orbState === "idle" ? "ready" : "active") : "off";
       sub = micOn ? "Say “Hey Aven” or press <kbd>⌥</kbd> <kbd>Space</kbd>." : "Click the mic to start listening again.";
+      if (micOn && !health.wake) sub = "“Hey Aven” is switched off — press <kbd>⌥</kbd> <kbd>Space</kbd> to talk.";
+    }
+    if (health.missing.length) {
+      // macOS is blocking something Aven needs (updates can reset this): say so, one click to fix
+      if (health.missing.includes("Microphone")) { title = "Microphone not allowed"; cls = "error"; }
+      sub = `<a href="#" id="fix-perms" class="link">Allow ${health.missing.join(", ")} →</a>`;
     }
     $("#status-title").textContent = title;
     dot.className = `dot ${cls}`;
     $("#status-sub").innerHTML = sub;
+    const fix = $("#fix-perms");
+    if (fix) fix.onclick = (ev) => { ev.preventDefault(); window.pywebview.api.open_settings("permissions"); };
     $("#btn-mic").classList.toggle("muted", !micOn);
     $("#btn-mic").title = micOn ? "Mute microphone" : "Unmute microphone";
   }
@@ -65,6 +74,7 @@
     render();
   });
   on("brain", (e) => { brain = e.brain; renderBrain(); });
+  on("health", (e) => { health = e; render(); });
 
   ready.then(async (api) => {
     $("#btn-mic").onclick = () => api.toggle_mic();
@@ -75,11 +85,13 @@
     document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") api.hide_popover(); });
     // Click anywhere else on screen -> the popover closes, like a native menu bar popover
     window.addEventListener("blur", () => api.popover_blur());
+    window.addEventListener("focus", async () => { health = await api.health(); render(); });
 
     const boot = await api.bootstrap();
     brain = boot.brain;
     engineState = boot.engine_ready ? "ready" : "starting";
     micOn = boot.mic_on;
+    health = await api.health();
     renderBrain();
     render();
   });

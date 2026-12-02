@@ -82,7 +82,10 @@
       microphone: "Microphone", accessibility: "Mac Control", automation: "App Automation" }[k]));
     $("#perm-summary").textContent = off.length ? `Not allowed yet: ${off.join(", ")}` : "All allowed ✓";
   }
-  $("#set-wake").onchange = (e) => api.save_settings({ wake_word_enabled: e.target.checked });
+  $("#set-wake").onchange = (e) => {
+    api.save_settings({ wake_word_enabled: e.target.checked });
+    toast(e.target.checked ? "Aven listens for “Hey Aven” again" : "“Hey Aven” is off — Aven only listens after you press ⌥ Space", 5000);
+  };
   $("#set-login").onchange = (e) => api.save_settings({ launch_at_login: e.target.checked });
   $("#set-voice").onchange = (e) => api.save_settings({ tts_voice: e.target.value });
   $("#set-unload").onchange = (e) => api.save_settings({ auto_unload_minutes: +e.target.value });
@@ -102,7 +105,7 @@
     showSttHint();
     toast((STT_INFO[e.target.value] || STT_INFO.whisper)[1]);
   };
-  $("#btn-perms").onclick = () => { showOnboarding(true); goStep(1); };
+  $("#btn-perms").onclick = () => fixPermissions();
 
   // ── AI Brain ──
   async function refreshBrain() { brain = await api.brain_status(); renderBrain(); setSideStatus(); }
@@ -593,7 +596,18 @@
       : "After switching a toggle on in System Settings, come back here — it updates by itself.";
   }
   $$(".perm").forEach((btn) => (btn.onclick = async () => { await api.request_permission(btn.dataset.perm); refreshPerms(); }));
-  $("#step1-next").onclick = () => { api.start_engine(); goStep(2); };
+  // Permissions only (from Settings, or after an update reset them): one screen, then back
+  let permsOnly = false;
+  function fixPermissions() {
+    permsOnly = true;
+    $("#step1-next").textContent = "Done";
+    showOnboarding(true); goStep(1);
+  }
+  $("#step1-next").onclick = () => {
+    api.start_engine();
+    if (permsOnly) { permsOnly = false; $("#step1-next").textContent = "Continue"; showOnboarding(false); showPage("general"); return; }
+    goStep(2);
+  };
   $$("[data-back]").forEach((b) => (b.onclick = () => goStep(+b.dataset.back)));
   $$(".choice-card").forEach((card) => {
     card.onclick = () => {
@@ -669,6 +683,7 @@
   });
   on("navigate", (e) => {
     if (!$("#onboarding").classList.contains("hidden")) return;
+    if (e.view === "permissions") { fixPermissions(); return; }
     showPage(e.view);
   });
 

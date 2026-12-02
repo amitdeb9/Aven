@@ -240,8 +240,12 @@ class AvenUI:
             return self.engine_text
         if not self._mic_on:
             return "Microphone off"
+        if permissions.microphone_status() == permissions.DENIED:
+            return "Microphone not allowed — open Settings"
+        wake = app_config.load_settings().get("wake_word_enabled", True)
         return {"speaking": "Speaking", "thinking": "Thinking…", "listening": "Listening…"}.get(
-            orb_state(self._status, self._engine.voice.is_speaking.is_set(), True), "Ready — say “Hey Aven”")
+            orb_state(self._status, self._engine.voice.is_speaking.is_set(), True),
+            "Ready — say “Hey Aven”" if wake else "Ready — press ⌥ Space to talk")
 
     def mic_on(self) -> bool:
         return self._mic_on
@@ -342,14 +346,30 @@ class Api:
     def get_permissions(self) -> Dict[str, str]:
         return permissions.check_permissions()
 
+    def health(self) -> Dict[str, Any]:
+        """What stops Aven from hearing or acting right now (shown in the menu bar panel)."""
+        return health_status()
+
     def request_permission(self, name: str) -> Dict[str, str]:
         status = permissions.check_permissions().get(name)
-        if name == "microphone" and status == permissions.NOT_DETERMINED:
-            permissions.request_microphone()
-        elif name == "automation" and status != permissions.GRANTED:
+        if status == permissions.GRANTED:
+            return permissions.check_permissions()
+        # A refused permission is often a stale entry from before an update: clear it so
+        # macOS asks again, instead of sending people to a switch that already looks on
+        cleared = status == permissions.DENIED and permissions.forget(name)
+        log.info("Requesting %s permission (was %s%s)", name, status, ", stale entry cleared" if cleared else "")
+        if name == "microphone":
+            if status == permissions.NOT_DETERMINED or cleared:
+                permissions.request_microphone()
+            else:
+                permissions.open_settings(name)
+        elif name == "automation":
             if permissions.request_automation() == permissions.DENIED:
                 permissions.open_settings("automation")
-        elif status != permissions.GRANTED:
+        elif name == "accessibility":
+            if not permissions.request_accessibility():
+                permissions.open_settings(name)
+        else:
             permissions.open_settings(name)
         return permissions.check_permissions()
 
@@ -394,6 +414,8 @@ class Api:
         if "launch_at_login" in updates:
             login_item.set_enabled(bool(updates["launch_at_login"]))
         apply_settings(settings)
+        if "wake_word_enabled" in updates:
+            self._ui.emit("health", **health_status())
         if "stt_engine" in updates and self._ui._engine is not None:
             # Load (or download, the first time) the new speech model now, not on the next command
             threading.Thread(target=self._ui._engine.voice.ensure_whisper, name="stt-switch", daemon=True).start()
@@ -758,6 +780,18 @@ class Api:
             self._ui.emit("download", **status)
         if status["state"] == downloader.DONE and not app_config.load_settings()["active_model"]:
             self.use_model(status["model_id"])  # first brain becomes active automatically
+
+
+PERMISSION_LABELS = {"microphone": "Microphone", "accessibility": "Mac Control", "automation": "App Automation"}
+
+
+def health_status() -> Dict[str, Any]:
+    perms = permissions.check_permissions()
+    # "unknown" (e.g. System Events not running yet) is not a problem to report
+    missing = [PERMISSION_LABELS[k] for k, v in perms.items()
+               if v in (permissions.DENIED, permissions.NOT_DETERMINED)]
+    return {"wake": bool(app_config.load_settings().get("wake_word_enabled", True)),
+            "permissions": perms, "missing": missing}
 
 
 def _lan_ip() -> str:

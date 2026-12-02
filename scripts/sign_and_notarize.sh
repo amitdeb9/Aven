@@ -5,7 +5,12 @@
 #   scripts/sign_and_notarize.sh notarize dist/Aven-AppleSilicon-arm64.dmg
 #
 # Environment:
-#   APPLE_SIGN_IDENTITY  "Developer ID Application: Your Name (TEAMID)"  (unset = ad-hoc, local use only)
+#   APPLE_SIGN_IDENTITY  "Developer ID Application: Your Name (TEAMID)", or the name of a self-signed
+#                        code-signing certificate (unset = ad-hoc, local use only)
+#
+# Why a self-signed certificate is worth it: macOS ties Microphone / Accessibility / Automation
+# permissions to the app's signature. Ad-hoc signatures differ on every build, so each update
+# silently loses its permissions. Any fixed certificate keeps them across updates.
 #   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD   notarization credentials (app-specific password)
 set -euo pipefail
 
@@ -18,6 +23,13 @@ sign_app() {
   if [ -z "$IDENTITY" ]; then
     echo "⚠️  APPLE_SIGN_IDENTITY not set: ad-hoc signing (runs on this Mac; other Macs will warn)."
     codesign --force --deep --sign - --entitlements "$ENTITLEMENTS" "$app"
+    return
+  fi
+  if [[ "$IDENTITY" != "Developer ID"* ]]; then
+    echo "Signing with self-signed certificate: $IDENTITY (stable identity; not notarized)"
+    codesign --force --deep --sign "$IDENTITY" --entitlements "$ENTITLEMENTS" "$app"
+    codesign --verify --deep --strict "$app"
+    codesign -d -r- "$app" 2>&1 | grep designated
     return
   fi
   echo "Signing nested code (inside-out) with: $IDENTITY"
@@ -33,8 +45,8 @@ sign_app() {
 
 notarize_dmg() {
   local dmg="$1"
-  if [ -z "$IDENTITY" ]; then
-    echo "Skipping notarization (no signing identity)."; return
+  if [[ "$IDENTITY" != "Developer ID"* ]]; then
+    echo "Skipping notarization (needs a Developer ID certificate)."; return
   fi
   codesign --force --timestamp --sign "$IDENTITY" "$dmg"
   if [ -z "${APPLE_ID:-}" ] || [ -z "${APPLE_TEAM_ID:-}" ] || [ -z "${APPLE_APP_PASSWORD:-}" ]; then

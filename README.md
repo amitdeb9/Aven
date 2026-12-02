@@ -47,6 +47,9 @@ curl -fsSL https://raw.githubusercontent.com/amitdeb9/jarvis/main/scripts/instal
 curl -fsSL https://raw.githubusercontent.com/amitdeb9/jarvis/main/scripts/install.sh | bash -s update
 ```
 
+This installs Aven into `/Applications` and opens it for you — no `.dmg` to open by hand. Then just follow
+steps 2 and 3 below.
+
 The installers are also published to [GitHub Packages](https://github.com/amitdeb9/jarvis/pkgs/container/aven)
 (`oras pull ghcr.io/amitdeb9/aven:latest`).
 
@@ -54,7 +57,7 @@ Or get the installer yourself from **[Releases](https://github.com/amitdeb9/jarv
 
 | Your Mac | Download |
 |---|---|
-| Apple Silicon — M1, M2, M3, M4 | `Aven-AppleSilicon-arm64.dmg` |
+| Apple Silicon — M1, M2, M3, M4+ | `Aven-AppleSilicon-arm64.dmg` |
 | Intel | `Aven-Intel-x86_64.dmg` |
 
 Not sure? Apple menu  → **About This Mac** → look for “Chip: Apple M…” (Apple Silicon) or “Processor: Intel”.
@@ -76,8 +79,8 @@ Aven reads your Mac’s memory and recommends the right offline brain. You never
 |---|---|---|---|
 | 8 GB | **Light & Fast** — Qwen 3.5 2B / Phi-4 Mini | 1.3–2.5 GB | Quick commands with zero lag |
 | 16 GB | **Balanced** — Qwen 3.5 9B / Gemma 4 12B | 5.7–7.1 GB | Daily tasks, writing, smart commands |
-| 24–32 GB | **Pro** — Gemma 4 26B / Qwen 3.6 35B (MoE) | 17–22 GB | Deep reasoning, multi-step workflows |
-| 64 GB+ | **Ultra** — Llama 3.3 70B / Qwen 3.6 35B | 37–43 GB | Maximum intelligence, fully offline |
+| 24–32 GB | **Pro** — Gemma 4 26B / Qwen 3.6 35B (MoE, Q4) | 17–22 GB | Deep reasoning, multi-step workflows |
+| 64 GB+ | **Ultra** — Llama 3.3 70B / Qwen 3.6 35B (MoE, high-precision Q8) | 37–43 GB | Maximum intelligence, fully offline |
 
 Choose how Aven thinks in **Settings → AI Brain**:
 
@@ -122,6 +125,17 @@ Hey Aven, what's on my screen?
 ```
 
 The full list is in **Settings → Commands** and in [`assets/VOICE_COMMANDS.md`](assets/VOICE_COMMANDS.md).
+
+## 🩺 If Aven doesn't respond
+
+| What you see | Why | Fix |
+|---|---|---|
+| Nothing happens when you say “Hey Aven…” | **Listen for “Hey Aven”** is off | Settings → General → switch it on, or press <kbd>⌥</kbd> <kbd>Space</kbd> before speaking |
+| The panel says **Allow Microphone / Mac Control →** | macOS is blocking Aven — an update can reset this | Click the link; Aven clears the old entry and macOS asks again |
+| Commands work but questions get a stock answer | No AI brain yet (“Basic mode”) | Settings → AI Brain → paste a free API key or download an offline brain |
+| Replies come late | Slow internet: the online voice takes too long | Nothing to do — after 5 s Aven answers with the Mac's own voice |
+
+**Settings → Logs** shows what Aven heard and why it ignored something.
 
 ## 🔐 Privacy
 
@@ -186,6 +200,10 @@ installers and attaches them to the GitHub release. To sign and notarize, add th
 | `APPLE_SIGN_IDENTITY` | `Developer ID Application: Your Name (TEAMID)` |
 | `MACOS_CERT_P12`, `MACOS_CERT_PASSWORD` | Base64 of the exported certificate, and its password |
 | `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` | Apple ID, team ID, app-specific password |
+
+No Developer ID? Run `scripts/make_signing_cert.sh` once. It creates a free self-signed certificate and
+saves it as the same secrets, so every release has one fixed signature and **macOS keeps Aven's
+permissions across updates** (ad-hoc builds lose them each time).
 
 ### Project layout
 

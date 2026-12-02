@@ -196,6 +196,7 @@ class Config:
     TTS_ENGINE = os.getenv("TTS_ENGINE", "edge-tts").lower().strip()  # edge-tts (neural) | say (macOS)
     VOICE_NAME = os.getenv("VOICE_NAME", "en-IN-PrabhatNeural")       # edge-tts voice
     TTS_RATE   = os.getenv("TTS_RATE", "+0%")                          # edge-tts rate, e.g. +10%
+    TTS_ONLINE_TIMEOUT = 5     # seconds to wait for the online voice before answering with the Mac's own voice
     TTS_FALLBACK_VOICE = os.getenv("TTS_FALLBACK_VOICE", "Daniel")     # macOS say voice used offline
     VOICE_RATE = int(os.getenv("VOICE_SPEED", "190"))                  # macOS say words-per-minute
     STT_MODEL  = os.getenv("STT_MODEL", "base.en")   # Whisper size, set from Settings → Speech recognition
@@ -1988,14 +1989,24 @@ class VoiceEngine:
             import asyncio
             import edge_tts
             communicate = edge_tts.Communicate(text, Config.VOICE_NAME, rate=Config.TTS_RATE)
-            asyncio.run(asyncio.wait_for(communicate.save(out_file), timeout=20))
+            asyncio.run(asyncio.wait_for(communicate.save(out_file), timeout=Config.TTS_ONLINE_TIMEOUT))
         else:
             subprocess.run(
                 VoiceEngine._edge_cmd(text, out_file, Config.VOICE_NAME, Config.TTS_RATE),
-                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20,
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=Config.TTS_ONLINE_TIMEOUT,
             )
         if not os.path.exists(out_file) or os.path.getsize(out_file) == 0:
             raise RuntimeError("edge-tts produced no audio")
+
+    def _use_online_voice(self) -> bool:
+        return (Config.TTS_ENGINE == "edge-tts" and time.time() >= getattr(self, "_online_voice_retry_after", 0.0)
+                and self._edge_available())
+
+    def _online_voice_failed(self, error: Exception) -> None:
+        # Slow or no internet: answer with the Mac's voice now and for the next minute,
+        # instead of making every reply wait for a timeout first
+        self._online_voice_retry_after = time.time() + 60
+        logger.warning(f"Online voice too slow or unavailable ({type(error).__name__}) — using the Mac's voice for a minute")
 
     def speak(self, text: str, force: bool = False) -> bool:
         text = text.strip()
@@ -2023,7 +2034,7 @@ class VoiceEngine:
                     self._tts_proc.wait()
                 try:
                     play_cmd = None
-                    if Config.TTS_ENGINE == "edge-tts" and self._edge_available():
+                    if self._use_online_voice():
                         tmp_file = os.path.join(
                             tempfile.gettempdir(),
                             f"aven_tts_{os.getpid()}_{time.time_ns()}.mp3",
@@ -2032,7 +2043,7 @@ class VoiceEngine:
                             self._synthesize_edge(text, tmp_file)
                             play_cmd = ["afplay", tmp_file]
                         except Exception as e:
-                            logger.warning(f"edge-tts unavailable ({e}) — using macOS voice")
+                            self._online_voice_failed(e)
                     if gen != self._tts_gen:
                         return
                     if play_cmd is None:
@@ -2076,7 +2087,7 @@ class VoiceEngine:
             now = time.time()
             self._last_spoken = {"text": text, "time": now, "end": now}
             played = False
-            if Config.TTS_ENGINE == "edge-tts" and self._edge_available():
+            if self._use_online_voice():
                 tmp_file = os.path.join(
                     tempfile.gettempdir(),
                     f"aven_tts_{os.getpid()}_{time.time_ns()}.mp3",
@@ -2090,7 +2101,7 @@ class VoiceEngine:
                     )
                     played = True
                 except Exception as e:
-                    logger.warning(f"edge-tts unavailable ({e}) — using macOS voice")
+                    self._online_voice_failed(e)
             if not played:
                 self.is_speaking.set()
                 subprocess.run(
@@ -5386,8 +5397,15 @@ class Jarvis:
                 # Only process or buffer if "Jarvis" was spoken (or within 8s after standalone "Jarvis")
                 in_followup = self.active_mode and (time.time() - self.active_since) <= 8.0
                 if not (Config.WAKE_WORD_ENABLED and self._has_wake_word(text)) and not in_followup:
-                    logger.info(f"🤫 Ignored (no 'Hey Aven' wake word): '{text}'",
-                                extra={"aven_kind": "background", "aven_text": text})
+                    if not Config.WAKE_WORD_ENABLED and self._has_wake_word(text):
+                        # Said "Hey Aven" while the switch is off: show it in Logs, not as background noise
+                        logger.warning(f"🔕 Heard '{text}' but “Listen for Hey Aven” is switched off — "
+                                       "turn it on in Settings → General, or press ⌥ Space first",
+                                       extra={"aven_kind": "heard", "aven_text": text})
+                        self.gui.log_message("“Hey Aven” listening is off — turn it on in Settings, or press ⌥ Space", "SYS")
+                    else:
+                        logger.info(f"🤫 Ignored (no 'Hey Aven' wake word): '{text}'",
+                                    extra={"aven_kind": "background", "aven_text": text})
                     self.gui.set_status("IDLE")
                     continue
 
