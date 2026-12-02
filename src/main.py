@@ -8,6 +8,7 @@ Run from source:  python3 -m src.main
 """
 
 import logging
+import multiprocessing
 import os
 import sys
 import threading
@@ -24,8 +25,15 @@ PANEL_WIDTH, PANEL_HEIGHT = 400, 600
 
 def main() -> None:
     app_config.load_environment()
+    if app_config.is_frozen():
+        # Bundled command-line tools (flac for Google speech-to-text)
+        os.environ["PATH"] = f"{app_config.resource_path('bin/tools')}{os.pathsep}{os.environ.get('PATH', '')}"
     settings = app_config.load_settings()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)-8s | %(message)s")
+    if not log.handlers:  # the engine adds the same console handler once it loads
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(asctime)s | %(levelname)-8s | %(message)s"))
+        log.addHandler(handler)
+        log.setLevel(logging.INFO)
     if settings.get("save_logs"):
         app_config.setup_logging()
 
@@ -131,4 +139,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    # In Aven.app, helper processes (multiprocessing resource tracker) re-launch this
+    # executable; freeze_support() runs the helper instead of a second Aven.
+    multiprocessing.freeze_support()
     main()

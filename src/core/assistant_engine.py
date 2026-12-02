@@ -282,8 +282,8 @@ class Config:
 def _setup_logging() -> logging.Logger:
     log = logging.getLogger("aven")
     log.setLevel(logging.INFO)
-    if log.handlers:
-        log.handlers.clear()
+    # Replace console handlers only; keep the optional aven.log file handler
+    log.handlers = [h for h in log.handlers if type(h) is not logging.StreamHandler]
     fmt = logging.Formatter("%(asctime)s | %(levelname)-8s | %(message)s")
     sh  = logging.StreamHandler()
     sh.setFormatter(fmt)
