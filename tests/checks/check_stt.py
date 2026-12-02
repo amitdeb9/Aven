@@ -34,6 +34,21 @@ def make_engine(google):
 
 audio = np.zeros(16000, dtype=np.int16).tobytes()
 
+# Default: offline Whisper only — Google is never called
+calls = []
+v = make_engine(lambda b: (calls.append(1), "hey aven open youtube")[1])
+assert v.transcribe(audio) == "open chrome"
+assert calls == [] and v.whisper.calls == 1
+
+# A real command that matches the start of Whisper's hint must not be dropped
+v = make_engine(lambda b: "")
+v.whisper = FakeWhisper("Hey Aven, open VS Code.")
+assert v.transcribe(audio) == "hey aven open vs code", "short command was mistaken for a prompt echo"
+v.whisper = FakeWhisper("Hey Aven, open VS Code, quit VS Code, close window, browser search")
+assert v.transcribe(audio) == "", "long prompt echo should still be dropped"
+
+jarvis.Config.STT_ONLINE_FIRST = True  # "Online first" setting
+
 # Google succeeds → Whisper never runs
 calls = []
 v = make_engine(lambda b: (calls.append(1), "hey aven open youtube")[1])

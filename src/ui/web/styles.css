@@ -231,6 +231,18 @@ input[type=time] { padding: 5px 8px; border-radius: 8px; background: rgba(0, 0, 
 .update-box .bar { width: 100%; }
 .update-box p { min-height: 18px; }
 .ok-text { color: var(--green); }
+.row-ctl #news-topics { width: 200px; }
+.seg { display: inline-flex; gap: 4px; padding: 3px; margin: 14px 0 10px; border-radius: 10px; background: var(--glass); border: 1px solid var(--line); }
+.seg-btn { padding: 5px 14px; border-radius: 8px; font-weight: 600; font-size: 12.5px; color: var(--muted); }
+.seg-btn.active { background: var(--glass-hi); color: var(--text); }
+.when-row .presets { margin-top: 0; }
+.inline-field { display: flex; align-items: center; gap: 8px; color: var(--muted); margin-top: 10px; }
+.inline-field input { width: 90px; color: var(--text); }
+input[type=number] { padding: 6px 10px; border-radius: 8px; outline: none; background: rgba(0, 0, 0, .28); border: 1px solid var(--line); }
+.chip.active { border-color: var(--cyan); color: var(--cyan); }
+.time-picker { display: flex; align-items: center; gap: 6px; margin: 12px 0 4px; }
+.time-picker select { font-size: 16px; font-weight: 600; padding: 8px 10px; }
+.time-picker .colon { font-size: 18px; font-weight: 700; color: var(--muted); }
 
 /* ── Modal & toast ── */
 .modal { position: fixed; inset: 0; background: rgba(5, 7, 11, .7); display: grid; place-items: center; padding: 24px; z-index: 10; }

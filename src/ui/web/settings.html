@@ -56,6 +56,13 @@
             <select id="set-voice"></select>
           </label>
           <label class="row">
+            <span><b>Speech recognition</b><small>How Aven turns your voice into text</small></span>
+            <select id="set-stt">
+              <option value="whisper">Offline — Whisper (private, works without internet)</option>
+              <option value="google">Online — Google first, Whisper if offline</option>
+            </select>
+          </label>
+          <label class="row">
             <span><b>Free memory after</b><small>Unloads the offline brain when it isn’t being used</small></span>
             <select id="set-unload">
               <option value="2">2 minutes</option><option value="5">5 minutes</option>
@@ -134,29 +141,23 @@
             <label class="switch"><input type="checkbox" data-sw="late_night_reminder"><i></i></label>
           </div>
           <div class="row">
-            <span><b>📰 Daily news briefing</b><small>Reads the top headlines once a day</small></span>
-            <span class="row-ctl"><input type="time" id="news-time"><label class="switch"><input type="checkbox" data-sw="news_briefing"><i></i></label></span>
+            <span><b>📰 Daily news briefing</b><small>Reads the latest headlines once a day at <b id="news-time-label">9:00 AM</b></small></span>
+            <span class="row-ctl"><button class="btn" id="news-time-btn">Change time</button><label class="switch"><input type="checkbox" data-sw="news_briefing"><i></i></label></span>
+          </div>
+          <div class="row">
+            <span><b>News topics</b><small>Optional — e.g. technology, cricket, India. Empty = top stories</small></span>
+            <span class="row-ctl"><input id="news-topics" type="text" placeholder="All top stories" autocomplete="off"><button class="btn" id="news-now">Read now</button></span>
           </div>
           <div class="row">
             <span><b>🔊 Say reminders out loud</b><small>When off, reminders only show a notification</small></span>
             <label class="switch"><input type="checkbox" data-sw="reminders_speak"><i></i></label>
           </div>
         </div>
-        <h2>Your reminders</h2>
-        <div class="group">
-          <div class="row add-reminder">
-            <input id="rem-text" type="text" placeholder="Remind me to… (e.g. call Mom)" autocomplete="off">
-            <select id="rem-when">
-              <option value="5">in 5 minutes</option><option value="10" selected>in 10 minutes</option>
-              <option value="15">in 15 minutes</option><option value="30">in 30 minutes</option>
-              <option value="60">in 1 hour</option><option value="120">in 2 hours</option>
-              <option value="at">at a time…</option>
-            </select>
-            <input id="rem-at" type="time" class="hidden">
-            <button class="btn primary" id="rem-add">Add</button>
-          </div>
-          <div id="rem-list"></div>
+        <div class="section-head">
+          <h2>Your reminders</h2>
+          <button class="btn primary" id="rem-open">+ Add reminder</button>
         </div>
+        <div class="group"><div id="rem-list"></div></div>
         <p class="muted small">Tip: you can also say “Hey Aven, remind me in 20 minutes to stretch”.</p>
       </section>
 
@@ -260,6 +261,55 @@
           <button class="btn primary" id="finish">Finish</button>
         </div>
       </section>
+    </div>
+  </div>
+
+  <div id="rem-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card wide">
+      <h3>Add a reminder</h3>
+      <label class="field">Remind me to <input id="rem-text" type="text" placeholder="e.g. call Mom" autocomplete="off"></label>
+      <div class="seg" role="tablist">
+        <button class="seg-btn active" data-when="in">In…</button>
+        <button class="seg-btn" data-when="at">At a time</button>
+      </div>
+      <div id="rem-in" class="when-row">
+        <div class="presets">
+          <button class="chip" data-mins="5">5 min</button><button class="chip" data-mins="10">10 min</button>
+          <button class="chip" data-mins="15">15 min</button><button class="chip" data-mins="30">30 min</button>
+          <button class="chip" data-mins="60">1 hour</button><button class="chip" data-mins="120">2 hours</button>
+        </div>
+        <label class="inline-field"><input id="rem-mins" type="number" min="1" max="1440" value="10"> minutes from now</label>
+      </div>
+      <div id="rem-at" class="when-row hidden">
+        <div class="time-picker" data-picker="rem"></div>
+      </div>
+      <p id="rem-error" class="err hidden"></p>
+      <div class="actions">
+        <button class="btn ghost" id="rem-cancel">Cancel</button>
+        <button class="btn primary" id="rem-add">Add reminder</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="time-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <h3 id="time-title">Choose a time</h3>
+      <div class="time-picker" data-picker="modal"></div>
+      <div class="actions">
+        <button class="btn ghost" id="time-cancel">Cancel</button>
+        <button class="btn primary" id="time-ok">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="mins-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <h3 id="mins-title">Custom interval</h3>
+      <label class="inline-field">Every <input id="mins-value" type="number" min="1" max="600" value="40"> minutes</label>
+      <div class="actions">
+        <button class="btn ghost" id="mins-cancel">Cancel</button>
+        <button class="btn primary" id="mins-ok">Save</button>
+      </div>
     </div>
   </div>
 

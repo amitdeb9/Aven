@@ -22,7 +22,7 @@ APP_NAME = "Aven"
 LOGGER_NAME = "aven"
 WAKE_WORD = "hey aven"
 BUNDLE_ID = "com.amitdeb9.aven"
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 GITHUB_REPO = "amitdeb9/jarvis"   # update checks read this repo's latest release
 
 LOCAL_LLM_HOST = "127.0.0.1"
@@ -53,7 +53,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "mic_off_reminder": True, "mic_off_minutes": 25,
     "idle_checkin": True, "idle_minutes": 20,
     "late_night_reminder": True,
-    "news_briefing": True, "news_time": "09:00",
+    "news_briefing": True, "news_time": "09:00", "news_topics": "",
+    "stt_engine": "whisper",       # whisper = offline & private; google = online first, Whisper fallback
     # AI brain extras
     "openrouter_model": "",        # empty = default model
     "custom_providers": [],        # [{id, name, base_url, model}] — keys live in secrets.json

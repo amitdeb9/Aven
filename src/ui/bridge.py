@@ -351,6 +351,7 @@ class Api:
     def save_settings(self, updates: Dict[str, Any]) -> Dict[str, Any]:
         allowed = {"wake_word_enabled", "launch_at_login", "tts_voice", "auto_unload_minutes",
                    "routing_mode", "active_model", "onboarding_complete", "openrouter_model", "news_time",
+                   "stt_engine", "news_topics",
                    *self.REMINDER_SWITCHES, *self.REMINDER_MINUTES}
         updates = {k: v for k, v in (updates or {}).items() if k in allowed}
         if "auto_unload_minutes" in updates:
@@ -363,6 +364,10 @@ class Api:
                 updates[key] = bool(updates[key])
         if "news_time" in updates and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(updates["news_time"])):
             updates.pop("news_time")
+        if updates.get("stt_engine") not in (None, "whisper", "google"):
+            updates.pop("stt_engine")
+        if "news_topics" in updates:
+            updates["news_topics"] = str(updates["news_topics"]).strip()[:120]
         if "openrouter_model" in updates:
             updates["openrouter_model"] = str(updates["openrouter_model"]).strip()[:200]
         if updates.get("routing_mode") not in (None, *app_config.ROUTING_MODES):
@@ -434,6 +439,19 @@ class Api:
             return {"ok": False, "error": "Choose when: in how many minutes, or at a time."}
         sched.create_reminder(message, minutes=minutes, at_time=at_time)
         return {"ok": True, **self.list_reminders()}
+
+    def read_news_now(self) -> Dict[str, Any]:
+        engine = self._ui._engine
+        if engine is None:
+            return {"ok": False, "error": "Aven is still starting — try again in a moment."}
+
+        def run() -> None:
+            from src.core.assistant_engine import Config, SystemControl
+            text = SystemControl.get_news_briefing(Config.NEWS_TOPICS)
+            self._ui.log_message(text, "JARVIS")
+            engine.voice.speak(text)
+        threading.Thread(target=run, name="news-now", daemon=True).start()
+        return {"ok": True}
 
     def delete_reminder(self, task_id: str) -> Dict[str, Any]:
         sched = self._scheduler()
@@ -654,6 +672,8 @@ def apply_settings(settings: Dict[str, Any]) -> None:
     except Exception:
         return
     Config.WAKE_WORD_ENABLED = bool(settings.get("wake_word_enabled", True))
+    Config.STT_ONLINE_FIRST = settings.get("stt_engine") == "google"
+    Config.NEWS_TOPICS = settings.get("news_topics") or ""
     if settings.get("tts_voice"):
         Config.VOICE_NAME = settings["tts_voice"]
     # Reminders

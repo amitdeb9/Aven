@@ -12,6 +12,7 @@ import os
 import re
 import json
 import base64
+import threading
 import logging
 import urllib.request
 import urllib.error
@@ -437,11 +438,13 @@ class LLMProvider:
 
 # Singleton instance shared across Aven
 _llm_instance: Optional[LLMProvider] = None
+_llm_lock = threading.Lock()
 
 def get_llm() -> LLMProvider:
     """Shared provider; follows the routing mode and offline model in Aven settings."""
     global _llm_instance
-    if _llm_instance is None:
-        from src.core.llm_router import RoutedLLM
-        _llm_instance = RoutedLLM()
-    return _llm_instance
+    with _llm_lock:  # both Aven windows ask for it at start-up
+        if _llm_instance is None:
+            from src.core.llm_router import RoutedLLM
+            _llm_instance = RoutedLLM()
+        return _llm_instance

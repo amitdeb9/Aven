@@ -74,6 +74,7 @@
     $("#set-login").checked = !!s.launch_at_login;
     $("#set-voice").value = s.tts_voice;
     $("#set-unload").value = String(s.auto_unload_minutes);
+    $("#set-stt").value = s.stt_engine || "whisper";
     const perms = await api.get_permissions();
     const off = Object.entries(perms).filter(([, v]) => v !== "granted").map(([k]) => ({
       microphone: "Microphone", accessibility: "Mac Control", automation: "App Automation" }[k]));
@@ -83,6 +84,7 @@
   $("#set-login").onchange = (e) => api.save_settings({ launch_at_login: e.target.checked });
   $("#set-voice").onchange = (e) => api.save_settings({ tts_voice: e.target.value });
   $("#set-unload").onchange = (e) => api.save_settings({ auto_unload_minutes: +e.target.value });
+  $("#set-stt").onchange = (e) => { api.save_settings({ stt_engine: e.target.value }); toast(e.target.value === "whisper" ? "Using offline Whisper" : "Using Google first, Whisper when offline"); };
   $("#btn-perms").onclick = () => { showOnboarding(true); goStep(1); };
 
   // ── AI Brain ──
@@ -244,18 +246,65 @@
 
   // ── Reminders ──
   const MINUTE_CHOICES = [5, 10, 15, 20, 25, 30, 45, 60, 90, 120, 180];
-  const minuteLabel = (m) => (m < 60 ? `every ${m} min` : m === 60 ? "every hour" : `every ${m / 60} hours`);
+  const minuteLabel = (key, m) => key === "idle_minutes"
+    ? `after ${m} min`
+    : (m < 60 || m % 60 ? `every ${m} min` : m === 60 ? "every hour" : `every ${m / 60} hours`);
 
+  // 12-hour time picker built from selects (clearer than the native time field)
+  function buildPicker(el, hhmm) {
+    const [h24, m] = (hhmm || "09:00").split(":").map(Number);
+    const h12 = h24 % 12 || 12;
+    el.innerHTML = `<select class="tp-h">${Array.from({ length: 12 }, (_, i) => i + 1).map((h) => `<option ${h === h12 ? "selected" : ""}>${h}</option>`).join("")}</select>
+      <span class="colon">:</span>
+      <select class="tp-m">${Array.from({ length: 60 }, (_, i) => i).map((x) => `<option value="${x}" ${x === m ? "selected" : ""}>${String(x).padStart(2, "0")}</option>`).join("")}</select>
+      <select class="tp-ap"><option ${h24 < 12 ? "selected" : ""}>AM</option><option ${h24 >= 12 ? "selected" : ""}>PM</option></select>`;
+  }
+  function readPicker(el) {
+    let h = +$(".tp-h", el).value % 12;
+    if ($(".tp-ap", el).value === "PM") h += 12;
+    return `${String(h).padStart(2, "0")}:${String(+$(".tp-m", el).value).padStart(2, "0")}`;
+  }
+  const prettyTime = (hhmm) => { const [h, m] = hhmm.split(":").map(Number); return `${h % 12 || 12}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`; };
+
+  function askTime(title, hhmm) {
+    return new Promise((resolve) => {
+      $("#time-title").textContent = title;
+      const picker = $('[data-picker="modal"]');
+      buildPicker(picker, hhmm);
+      $("#time-modal").classList.remove("hidden");
+      const done = (v) => { $("#time-modal").classList.add("hidden"); resolve(v); };
+      $("#time-ok").onclick = () => done(readPicker(picker));
+      $("#time-cancel").onclick = () => done(null);
+    });
+  }
+  function askMinutes(title, current) {
+    return new Promise((resolve) => {
+      $("#mins-title").textContent = title;
+      $("#mins-value").value = current;
+      $("#mins-modal").classList.remove("hidden");
+      $("#mins-value").focus();
+      const done = (v) => { $("#mins-modal").classList.add("hidden"); resolve(v); };
+      $("#mins-ok").onclick = () => { const v = Math.round(+$("#mins-value").value); done(v >= 1 && v <= 600 ? v : null); };
+      $("#mins-cancel").onclick = () => done(null);
+    });
+  }
+
+  function fillMinuteSelect(sel, cur) {
+    const key = sel.dataset.min;
+    const opts = MINUTE_CHOICES.includes(cur) ? MINUTE_CHOICES : [...MINUTE_CHOICES, cur].sort((a, b) => a - b);
+    sel.innerHTML = opts.map((m) => `<option value="${m}">${minuteLabel(key, m)}</option>`).join("") + `<option value="custom">Custom…</option>`;
+    sel.value = String(cur);
+    sel.dataset.cur = String(cur);
+  }
+
+  let newsTime = "09:00";
   async function renderReminders() {
     const s = await api.get_settings();
     $$("[data-sw]").forEach((el) => (el.checked = !!s[el.dataset.sw]));
-    $$("[data-min]").forEach((sel) => {
-      const cur = +s[sel.dataset.min];
-      const opts = MINUTE_CHOICES.includes(cur) ? MINUTE_CHOICES : [...MINUTE_CHOICES, cur].sort((a, b) => a - b);
-      sel.innerHTML = opts.map((m) => `<option value="${m}">${sel.dataset.min === "idle_minutes" ? `after ${m} min` : minuteLabel(m)}</option>`).join("");
-      sel.value = String(cur);
-    });
-    $("#news-time").value = s.news_time || "09:00";
+    $$("[data-min]").forEach((sel) => fillMinuteSelect(sel, +s[sel.dataset.min]));
+    newsTime = s.news_time || "09:00";
+    $("#news-time-label").textContent = prettyTime(newsTime);
+    $("#news-topics").value = s.news_topics || "";
     renderReminderList(await api.list_reminders());
   }
 
@@ -270,26 +319,73 @@
 
   function renderReminderList(res) {
     const list = $("#rem-list");
-    if (!res.ready) { list.innerHTML = `<p class="empty-row">Aven is still starting…</p>`; return; }
+    if (!res.ready) { list.innerHTML = `<p class="empty-row" style="border:0">Aven is still starting…</p>`; return; }
     list.innerHTML = res.items.length ? res.items.map((r) => `
       <div class="row rem-item" data-id="${esc(r.id)}">
         <span><b>${esc(r.message)}</b><small class="when">${whenText(r)}</small></span>
         <button class="btn ghost danger" data-del>Delete</button>
-      </div>`).join("") : `<p class="empty-row">No reminders yet.</p>`;
+      </div>`).join("") : `<p class="empty-row" style="border:0">No reminders yet — click “+ Add reminder”, or say “Hey Aven, remind me in 20 minutes to stretch”.</p>`;
     $$("#rem-list [data-id]").forEach((row) => ($("[data-del]", row).onclick = async () => renderReminderList(await api.delete_reminder(row.dataset.id))));
   }
 
   $$("[data-sw]").forEach((el) => (el.onchange = () => api.save_settings({ [el.dataset.sw]: el.checked })));
-  $$("[data-min]").forEach((sel) => (sel.onchange = () => api.save_settings({ [sel.dataset.min]: +sel.value })));
-  $("#news-time").onchange = (e) => api.save_settings({ news_time: e.target.value });
-  $("#rem-when").onchange = (e) => $("#rem-at").classList.toggle("hidden", e.target.value !== "at");
-  $("#rem-add").onclick = async () => {
-    const when = $("#rem-when").value;
-    const r = when === "at"
-      ? await api.add_reminder($("#rem-text").value, 0, $("#rem-at").value)
-      : await api.add_reminder($("#rem-text").value, +when, "");
-    if (!r.ok) { toast(r.error, 4000); return; }
+  $$("[data-min]").forEach((sel) => (sel.onchange = async () => {
+    let value = sel.value;
+    if (value === "custom") {
+      const label = sel.closest(".row").querySelector("b").textContent.replace(/^\W+/, "");
+      const v = await askMinutes(`${label} — every how many minutes?`, +sel.dataset.cur);
+      if (v === null) { sel.value = sel.dataset.cur; return; }
+      value = v;
+    }
+    await api.save_settings({ [sel.dataset.min]: +value });
+    fillMinuteSelect(sel, +value);
+  }));
+  $("#news-time-btn").onclick = async () => {
+    const t = await askTime("Daily news briefing time", newsTime);
+    if (!t) return;
+    newsTime = t;
+    await api.save_settings({ news_time: t });
+    $("#news-time-label").textContent = prettyTime(t);
+    toast(`News will be read daily at ${prettyTime(t)}`);
+  };
+  $("#news-topics").onchange = (e) => api.save_settings({ news_topics: e.target.value });
+  $("#news-now").onclick = async () => {
+    await api.save_settings({ news_topics: $("#news-topics").value });
+    const r = await api.read_news_now();
+    toast(r.ok ? "Reading the latest news…" : r.error, 4000);
+  };
+
+  // Add-reminder dialog
+  let remWhen = "in";
+  $("#rem-open").onclick = () => {
     $("#rem-text").value = "";
+    $("#rem-mins").value = 10;
+    $("#rem-error").classList.add("hidden");
+    const soon = new Date(Date.now() + 60 * 60000);
+    buildPicker($('[data-picker="rem"]'), `${soon.getHours()}:${soon.getMinutes()}`);
+    setWhen("in");
+    $("#rem-modal").classList.remove("hidden");
+    $("#rem-text").focus();
+  };
+  function setWhen(w) {
+    remWhen = w;
+    $$("[data-when]").forEach((b) => b.classList.toggle("active", b.dataset.when === w));
+    $("#rem-in").classList.toggle("hidden", w !== "in");
+    $("#rem-at").classList.toggle("hidden", w !== "at");
+  }
+  $$("[data-when]").forEach((b) => (b.onclick = () => setWhen(b.dataset.when)));
+  $$("[data-mins]").forEach((c) => (c.onclick = () => {
+    $("#rem-mins").value = c.dataset.mins;
+    $$("[data-mins]").forEach((x) => x.classList.toggle("active", x === c));
+  }));
+  $("#rem-cancel").onclick = () => $("#rem-modal").classList.add("hidden");
+  $("#rem-add").onclick = async () => {
+    const text = $("#rem-text").value;
+    const r = remWhen === "at"
+      ? await api.add_reminder(text, 0, readPicker($('[data-picker="rem"]')))
+      : await api.add_reminder(text, +$("#rem-mins").value, "");
+    if (!r.ok) { $("#rem-error").textContent = r.error; $("#rem-error").classList.remove("hidden"); return; }
+    $("#rem-modal").classList.add("hidden");
     renderReminderList(r);
     toast("Reminder added ✓");
   };

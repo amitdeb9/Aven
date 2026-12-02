@@ -200,6 +200,7 @@ class Config:
     VOICE_RATE = int(os.getenv("VOICE_SPEED", "190"))                  # macOS say words-per-minute
     STT_MODEL  = os.getenv("STT_MODEL", "small.en")  # .en model: noticeably better on accented English (offline fallback)
     STT_LANGUAGE = os.getenv("STT_LANGUAGE", "en-IN")  # en-IN handles South Asian + Global English accents & names
+    STT_ONLINE_FIRST = False   # True = try Google speech-to-text before offline Whisper (Settings → General)
     VOICE_LOCK = os.getenv("VOICE_LOCK", "0") == "1"   # 1 = obey only the enrolled voice (voice_profile.npz)
     VOICE_MATCH_THRESHOLD = float(os.getenv("VOICE_MATCH_THRESHOLD", "0.70"))
     NEWS_BRIEFING_TIME = os.getenv("NEWS_BRIEFING_TIME", "09:00")  # daily auto-briefing time, HH:MM
@@ -1813,7 +1814,7 @@ class VoiceEngine:
             #    doesn't pay the network timeout on every single command.
             raw = ""
             engine = "Google"
-            if time.time() >= self._google_retry_after:
+            if Config.STT_ONLINE_FIRST and time.time() >= self._google_retry_after:
                 raw = self._transcribe_google(audio_bytes)
                 if not raw:
                     self._google_retry_after = time.time() + 60
@@ -1852,10 +1853,12 @@ class VoiceEngine:
             # Filter out hallucinations (very short or classic noise phrases)
             if len(text) <= 2 or text in self._HALLUCINATIONS:
                 return ""
-            # Echo of the prompt/hotwords = Whisper hallucinating on unclear audio
+            # A long echo of the prompt/hotwords = Whisper hallucinating on unclear audio.
+            # Short ones are real commands: "hey aven open vs code" is also the prompt's start.
             prompt_norm = self._fix_common_errors(self._STT_PROMPT.lower())
             hotwords_norm = self._fix_common_errors(self._STT_HOTWORDS.lower())
-            if len(text.split()) >= 3 and (text in prompt_norm or text in hotwords_norm):
+            if len(text.split()) >= 7 and (text in prompt_norm or text in hotwords_norm):
+                logger.info(f"🫥 Dropped (Whisper repeating its hint, not speech): '{text}'")
                 return ""
             return text
         except Exception as e:
