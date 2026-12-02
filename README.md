@@ -47,6 +47,9 @@ curl -fsSL https://raw.githubusercontent.com/amitdeb9/jarvis/main/scripts/instal
 curl -fsSL https://raw.githubusercontent.com/amitdeb9/jarvis/main/scripts/install.sh | bash -s update
 ```
 
+The installers are also published to [GitHub Packages](https://github.com/amitdeb9/jarvis/pkgs/container/aven)
+(`oras pull ghcr.io/amitdeb9/aven:latest`).
+
 Or get the installer yourself from **[Releases](https://github.com/amitdeb9/jarvis/releases/latest)**:
 
 | Your Mac | Download |
