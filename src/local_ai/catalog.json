@@ -1,0 +1,117 @@
+{
+  "version": 1,
+  "tiers": [
+    {
+      "id": "light",
+      "title": "Light & Fast",
+      "subtitle": "Best for 8 GB Macs — quick commands & zero lag",
+      "min_ram_gb": 8,
+      "models": [
+        {
+          "id": "qwen3.5-2b",
+          "name": "Qwen 3.5 · 2B",
+          "repo": "unsloth/Qwen3.5-2B-GGUF",
+          "file": "Qwen3.5-2B-Q4_K_M.gguf",
+          "size_bytes": 1280835840,
+          "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
+          "context": 4096,
+          "min_ram_gb": 8
+        },
+        {
+          "id": "phi-4-mini",
+          "name": "Phi-4 Mini · 3.8B",
+          "repo": "bartowski/microsoft_Phi-4-mini-instruct-GGUF",
+          "file": "microsoft_Phi-4-mini-instruct-Q4_K_M.gguf",
+          "size_bytes": 2491874688,
+          "sha256": "01999f17c39cc3074afae5e9c539bc82d45f2dd7faa3917c66cbef76fce8c0c2",
+          "context": 4096,
+          "min_ram_gb": 8
+        }
+      ]
+    },
+    {
+      "id": "balanced",
+      "title": "Balanced",
+      "subtitle": "Great for daily tasks, writing & smart commands",
+      "min_ram_gb": 16,
+      "models": [
+        {
+          "id": "qwen3.5-9b",
+          "name": "Qwen 3.5 · 9B",
+          "repo": "unsloth/Qwen3.5-9B-GGUF",
+          "file": "Qwen3.5-9B-Q4_K_M.gguf",
+          "size_bytes": 5680522464,
+          "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+          "context": 8192,
+          "min_ram_gb": 16
+        },
+        {
+          "id": "gemma-4-12b",
+          "name": "Gemma 4 · 12B",
+          "repo": "unsloth/gemma-4-12b-it-GGUF",
+          "file": "gemma-4-12b-it-Q4_K_M.gguf",
+          "size_bytes": 7121861440,
+          "sha256": "0a270ec9fe6b34f4a0d33992b6135117b484ebc4766ab76b51d4ae8c457e4c42",
+          "context": 8192,
+          "min_ram_gb": 16
+        }
+      ]
+    },
+    {
+      "id": "pro",
+      "title": "Pro",
+      "subtitle": "Deep reasoning & complex multi-step workflows",
+      "min_ram_gb": 24,
+      "models": [
+        {
+          "id": "gemma-4-26b-a4b",
+          "name": "Gemma 4 · 26B (MoE)",
+          "repo": "unsloth/gemma-4-26B-A4B-it-GGUF",
+          "file": "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
+          "size_bytes": 16947541728,
+          "sha256": "f2c28b3dc4776931ac6f879e11f203dec637ea0f14267a86ec8f6165f63f293f",
+          "context": 32768,
+          "min_ram_gb": 24
+        },
+        {
+          "id": "qwen3.6-35b-a3b",
+          "name": "Qwen 3.6 · 35B (MoE)",
+          "repo": "unsloth/Qwen3.6-35B-A3B-GGUF",
+          "file": "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf",
+          "size_bytes": 22134528992,
+          "sha256": "ac0e2c1189e055faa36eff361580e79c5bd6f8e76bffb4ce547f167d53e31a61",
+          "context": 32768,
+          "min_ram_gb": 32
+        }
+      ]
+    },
+    {
+      "id": "ultra",
+      "title": "Ultra",
+      "subtitle": "Maximum desktop intelligence, 100% offline",
+      "min_ram_gb": 64,
+      "models": [
+        {
+          "id": "llama-3.3-70b",
+          "name": "Llama 3.3 · 70B",
+          "repo": "bartowski/Llama-3.3-70B-Instruct-GGUF",
+          "file": "Llama-3.3-70B-Instruct-Q4_K_M.gguf",
+          "size_bytes": 42520398816,
+          "sha256": "32df3baccb556f9840059b2528b2dee4d3d516b24afdfb9d0c56ff5f63e3a664",
+          "context": 16384,
+          "min_ram_gb": 64
+        },
+        {
+          "id": "qwen3.6-35b-a3b-q8",
+          "name": "Qwen 3.6 · 35B (MoE, high precision)",
+          "repo": "unsloth/Qwen3.6-35B-A3B-GGUF",
+          "file": "Qwen3.6-35B-A3B-Q8_0.gguf",
+          "size_bytes": 36903140320,
+          "sha256": "d1a395809f65a43a13ad119eb4e7acdef1ac6d68120f39902c8ab96e72794a59",
+          "context": 32768,
+          "min_ram_gb": 48
+        }
+      ]
+    }
+  ]
+}

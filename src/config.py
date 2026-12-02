@@ -1,0 +1,208 @@
+"""Central constants and path resolution for Aven.
+
+Two storage locations:
+  * Bundled, read-only resources (code, UI, llama-server) -> resource_path()
+  * Writable user data in ~/Library/Application Support/Aven -> app_support_dir()
+
+Set AVEN_HOME to redirect user data (used by tests and development).
+"""
+
+import json
+import logging
+import os
+import sys
+import tempfile
+import threading
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+APP_NAME = "Aven"
+WAKE_WORD = "hey aven"
+BUNDLE_ID = "com.amitdeb9.aven"
+VERSION = "0.1.0"
+
+LOCAL_LLM_HOST = "127.0.0.1"
+LOCAL_LLM_PORT = 8080
+
+# Routing modes for the AI brain (see llm_router in Milestone 2)
+ROUTING_CLOUD_ONLY = "cloud_only"
+ROUTING_OFFLINE_ONLY = "offline_only"
+ROUTING_LOCAL_FIRST = "local_first"
+ROUTING_CLOUD_FIRST = "cloud_first"
+ROUTING_MODES = (ROUTING_CLOUD_ONLY, ROUTING_OFFLINE_ONLY, ROUTING_LOCAL_FIRST, ROUTING_CLOUD_FIRST)
+
+DEFAULT_SETTINGS: Dict[str, Any] = {
+    "onboarding_complete": False,
+    "wake_word_enabled": True,
+    "launch_at_login": False,
+    "tts_voice": "en-IN-PrabhatNeural",
+    "routing_mode": ROUTING_CLOUD_ONLY,
+    "active_model": None,          # catalog model id, e.g. "qwen3.5-2b"
+    "auto_unload_minutes": 5,
+    "hotkey": "option+space",
+}
+
+# Keys accepted from a legacy .env file when migrating to secrets.json
+SECRET_KEYS = (
+    "GEMINI_API_KEY",
+    "OPENROUTER_API_KEY",
+    "GROK_API_KEY",
+    "OMNIROUTE_API_KEY",
+)
+
+_lock = threading.RLock()
+
+
+# ── Paths ──────────────────────────────────────────────────
+
+def is_frozen() -> bool:
+    """True when running inside a PyInstaller bundle."""
+    return bool(getattr(sys, "frozen", False)) and hasattr(sys, "_MEIPASS")
+
+
+def bundle_root() -> Path:
+    if is_frozen():
+        return Path(sys._MEIPASS)  # type: ignore[attr-defined]
+    return Path(__file__).resolve().parent.parent
+
+
+def resource_path(rel_path: str) -> Path:
+    """Resolve a bundled resource identically in development and PyInstaller builds."""
+    return bundle_root() / rel_path
+
+
+def app_support_dir() -> Path:
+    override = os.environ.get("AVEN_HOME")
+    base = Path(override) if override else Path.home() / "Library" / "Application Support" / APP_NAME
+    for sub in ("models", "voice_profile", "logs"):
+        (base / sub).mkdir(parents=True, exist_ok=True)
+    return base
+
+
+def models_dir() -> Path:
+    return app_support_dir() / "models"
+
+
+def voice_profile_dir() -> Path:
+    return app_support_dir() / "voice_profile"
+
+
+def logs_dir() -> Path:
+    return app_support_dir() / "logs"
+
+
+def settings_path() -> Path:
+    return app_support_dir() / "config.json"
+
+
+def secrets_path() -> Path:
+    return app_support_dir() / "secrets.json"
+
+
+# ── JSON storage ───────────────────────────────────────────
+
+def _read_json(path: Path) -> Dict[str, Any]:
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        logging.getLogger(APP_NAME).warning("Could not read %s: %s", path.name, e)
+        return {}
+
+
+def _write_json(path: Path, data: Dict[str, Any], mode: Optional[int] = None) -> None:
+    """Atomic write so a crash never leaves a half-written settings file."""
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, sort_keys=True)
+        if mode is not None:
+            os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def load_settings() -> Dict[str, Any]:
+    with _lock:
+        merged = dict(DEFAULT_SETTINGS)
+        merged.update(_read_json(settings_path()))
+        if merged.get("routing_mode") not in ROUTING_MODES:
+            merged["routing_mode"] = DEFAULT_SETTINGS["routing_mode"]
+        return merged
+
+
+def save_settings(updates: Dict[str, Any]) -> Dict[str, Any]:
+    """Merge updates into config.json and return the full settings."""
+    with _lock:
+        current = load_settings()
+        current.update(updates)
+        _write_json(settings_path(), current)
+        return current
+
+
+def load_secrets() -> Dict[str, str]:
+    with _lock:
+        return {k: str(v) for k, v in _read_json(secrets_path()).items() if v}
+
+
+def get_secret(name: str) -> str:
+    return load_secrets().get(name, "")
+
+
+def set_secret(name: str, value: str) -> None:
+    with _lock:
+        data = load_secrets()
+        value = (value or "").strip().strip('"').strip("'")
+        if value:
+            data[name] = value
+        else:
+            data.pop(name, None)
+        _write_json(secrets_path(), data, mode=0o600)
+
+
+def import_env_file(env_path: Path) -> int:
+    """One-time migration of API keys from a legacy .env into secrets.json.
+
+    Existing secrets are never overwritten. Returns the number of keys imported.
+    """
+    try:
+        lines = Path(env_path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return 0
+    with _lock:
+        data = load_secrets()
+        imported = 0
+        for line in lines:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            key = key.strip().removeprefix("export ").strip()
+            value = value.strip().strip('"').strip("'")
+            if key in SECRET_KEYS and value and not value.lower().startswith("your_") and key not in data:
+                data[key] = value
+                imported += 1
+        if imported:
+            _write_json(secrets_path(), data, mode=0o600)
+        return imported
+
+
+# ── Logging ────────────────────────────────────────────────
+
+def setup_logging(level: int = logging.INFO) -> logging.Logger:
+    logger = logging.getLogger(APP_NAME)
+    if not any(isinstance(h, RotatingFileHandler) for h in logger.handlers):
+        handler = RotatingFileHandler(logs_dir() / "aven.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8")
+        handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+        logger.addHandler(handler)
+    logger.setLevel(level)
+    return logger
