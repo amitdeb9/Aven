@@ -1,68 +1,175 @@
+<div align="center">
+
+<img src="assets/aven.png" width="120" alt="Aven icon">
+
 # Aven
 
-A voice assistant for macOS. Say **“Hey Aven”** (or press **⌥ Space**) and it opens apps,
-sets reminders, controls your Mac, searches the web and answers questions — with cloud AI,
-a private offline AI that runs on your Mac, or both.
+**A voice assistant for your Mac — private, fast, and beginner-friendly.**
 
-## Install
+Say **“Hey Aven”** or press <kbd>⌥ Option</kbd> + <kbd>Space</kbd>, then ask it to open apps, set reminders,
+control your Mac, search the web, or just answer a question.
 
-Download the `.dmg` for your Mac from Releases:
+[![Download](https://img.shields.io/github/v/release/amitdeb9/jarvis?label=download&color=00b8c4)](https://github.com/amitdeb9/jarvis/releases/latest)
+[![Build](https://img.shields.io/github/actions/workflow/status/amitdeb9/jarvis/build-macos.yml?label=build)](https://github.com/amitdeb9/jarvis/actions/workflows/build-macos.yml)
+![macOS 13+](https://img.shields.io/badge/macOS-13%2B-000?logo=apple)
+![Apple Silicon & Intel](https://img.shields.io/badge/Apple%20Silicon%20%26%20Intel-supported-444)
+![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
 
-- **Aven-AppleSilicon-arm64.dmg** — M1, M2, M3, M4 Macs
-- **Aven-Intel-x86_64.dmg** — Intel Macs
+<img src="docs/images/hero.png" alt="Aven: command panel, onboarding, AI brain settings and command list">
 
-Open it, drag **Aven** to **Applications**, and launch it. The first launch walks you through
-permissions, choosing an AI brain, and a quick microphone test. Requires macOS 13 or later.
+</div>
 
-## Run from source
+---
+
+## ✨ Features
+
+| | |
+|---|---|
+| 🎙️ **Hands-free** | Always listening for “Hey Aven” with neural voice detection — or press ⌥ Space. |
+| 🖥️ **Full Mac control** | Open and quit apps, manage windows, volume, brightness, dark mode, screenshots, files and shell commands. |
+| ⏰ **Reminders that understand you** | “Remind me in 10 minutes to stretch”, “tell me to call mom at 9 pm”. |
+| 🧠 **Your choice of AI brain** | Cloud (Gemini, OpenRouter, Grok) with automatic fallback, a private offline model, or both. |
+| 🔒 **Offline & private** | One-click download of a local model matched to your Mac’s memory. Nothing leaves your Mac. |
+| 🪶 **Light on memory** | The offline brain loads only when needed and unloads after 5 idle minutes — smooth even on 8 GB Macs. |
+| 🌗 **Beautiful & simple** | A living orb that listens, thinks and speaks; three-step setup; no jargon. |
+
+## 📥 Download
+
+Get the latest installer from **[Releases](https://github.com/amitdeb9/jarvis/releases/latest)**:
+
+| Your Mac | Download |
+|---|---|
+| Apple Silicon — M1, M2, M3, M4 | `Aven-AppleSilicon-arm64.dmg` |
+| Intel | `Aven-Intel-x86_64.dmg` |
+
+Not sure? Apple menu  → **About This Mac** → look for “Chip: Apple M…” (Apple Silicon) or “Processor: Intel”.
+
+1. Open the `.dmg` and drag **Aven** into **Applications**.
+2. Launch Aven — it lives in the menu bar.
+3. Follow the three setup steps: allow access → choose a brain → say hello.
+
+> [!NOTE]
+> Until the app is notarized with an Apple Developer ID, macOS may say it “can’t be opened”.
+> Right-click **Aven** in Applications → **Open** → **Open** once, and it runs normally after that.
+
+## 🧠 AI brains
+
+Aven reads your Mac’s memory and recommends the right offline brain. You never need to know model formats.
+
+| Your Mac’s memory | Brain | Download | Good for |
+|---|---|---|---|
+| 8 GB | **Light & Fast** — Qwen 3.5 2B / Phi-4 Mini | 1.3–2.5 GB | Quick commands with zero lag |
+| 16 GB | **Balanced** — Qwen 3.5 9B / Gemma 4 12B | 5.7–7.1 GB | Daily tasks, writing, smart commands |
+| 24–32 GB | **Pro** — Gemma 4 26B / Qwen 3.6 35B (MoE) | 17–22 GB | Deep reasoning, multi-step workflows |
+| 64 GB+ | **Ultra** — Llama 3.3 70B / Qwen 3.6 35B | 37–43 GB | Maximum intelligence, fully offline |
+
+Choose how Aven thinks in **Settings → AI Brain**:
+
+- **Cloud only** — fastest setup, just paste a free API key
+- **Offline only** — 100% private, works without internet
+- **Offline first** — local brain for everyday commands, cloud for the rest
+- **Cloud first** — cloud normally, switches to the local brain when Wi-Fi drops
+
+## 🗣️ Try saying
+
+```text
+Hey Aven, open Safari
+Hey Aven, remind me in 20 minutes to drink water
+Hey Aven, turn on dark mode
+Hey Aven, search YouTube for lo-fi music
+Hey Aven, take a screenshot
+Hey Aven, what's on my screen?
+```
+
+The full list is in **Settings → Commands** and in [`assets/VOICE_COMMANDS.md`](assets/VOICE_COMMANDS.md).
+
+## 🔐 Privacy
+
+- API keys are stored only on your Mac (`~/Library/Application Support/Aven/secrets.json`, readable only by you).
+- In **Offline only** mode, speech, questions and answers never leave your Mac.
+- The offline brain listens on `127.0.0.1` only — it is never reachable from the network.
+- Diagnostic logs are **off** by default.
+
+## 🏗️ How it works
+
+```mermaid
+flowchart LR
+    Mic["🎙️ Microphone<br/>VAD + wake word"] --> STT["Speech-to-text<br/>Google / Whisper"]
+    Hotkey["⌥ Space"] --> STT
+    STT --> Intent["Intent parser<br/>rules + AI"]
+    Intent --> Router{"AI router"}
+    Router -->|cloud| Cloud["Gemini · OpenRouter · Grok"]
+    Router -->|offline| Local["llama-server<br/>lazy load · auto-unload"]
+    Intent --> Agents["Mac agents<br/>AppleScript · shell · files · web"]
+    Agents --> TTS["🔊 Edge neural voice"]
+    Cloud --> TTS
+    Local --> TTS
+    TTS --> Orb["✨ Living Orb UI"]
+```
+
+The window, menu bar icon and shortcut run on the main thread; listening, thinking, actions and speech
+each run on background threads, so the interface never freezes.
+
+## 🛠️ Development
 
 ```bash
 brew install portaudio flac
-uv venv -p 3.12 .venv            # or: python3.12 -m venv .venv
+uv venv -p 3.12 .venv
 CFLAGS="-I$(brew --prefix)/include" LDFLAGS="-L$(brew --prefix)/lib" \
   uv pip install -p .venv/bin/python -r requirements.txt
-scripts/fetch_llama_server.sh    # offline brain engine (optional)
+scripts/fetch_llama_server.sh        # offline brain engine (optional)
 .venv/bin/python -m src.main
 ```
 
-API keys typed into Settings are stored in `~/Library/Application Support/Aven/secrets.json`.
-When running from source, keys in a project `.env` are imported there once (see `.env.example`).
+When running from source, API keys in a project `.env` are imported once (see [`.env.example`](.env.example)).
 
-## Build the app
-
-```bash
-.venv/bin/python -m pip install pyinstaller
-scripts/build_app.sh             # → dist/Aven.app and dist/Aven-AppleSilicon-arm64.dmg
-```
-
-Without signing credentials the app is ad-hoc signed: it runs on the Mac that built it, but
-other Macs show a Gatekeeper warning. To sign and notarize, set:
-
-| Variable | Value |
-|---|---|
-| `APPLE_SIGN_IDENTITY` | `Developer ID Application: Your Name (TEAMID)` |
-| `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` | Apple ID, team, app-specific password |
-
-`.github/workflows/build-macos.yml` builds both installers on GitHub Actions when you push a
-`v*` tag (or run it manually). Add the variables above as repository secrets, plus
-`MACOS_CERT_P12` (base64 of your exported certificate) and `MACOS_CERT_PASSWORD`.
-
-## Tests
+### Tests
 
 ```bash
 .venv/bin/python -m unittest discover -s tests/unit -t .   # unit tests
-.venv/bin/python tests/checks/check_intent_accuracy.py     # spoken-command accuracy (≥ 95%)
+.venv/bin/python tests/checks/check_intent_accuracy.py     # spoken-command accuracy (must stay ≥ 95%)
 ```
 
-## Layout
+### Build the app
+
+```bash
+.venv/bin/python -m pip install pyinstaller
+scripts/build_app.sh                 # → dist/Aven.app + dist/Aven-AppleSilicon-arm64.dmg
+```
+
+Pushing a `v*` tag runs [`build-macos.yml`](.github/workflows/build-macos.yml), which builds both
+installers and attaches them to the GitHub release. To sign and notarize, add these repository secrets:
+
+| Secret | Value |
+|---|---|
+| `APPLE_SIGN_IDENTITY` | `Developer ID Application: Your Name (TEAMID)` |
+| `MACOS_CERT_P12`, `MACOS_CERT_PASSWORD` | Base64 of the exported certificate, and its password |
+| `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` | Apple ID, team ID, app-specific password |
+
+### Project layout
 
 | Path | What |
 |---|---|
-| `src/main.py` | App entry: window, menu bar icon, ⌥ Space |
-| `src/core/` | Assistant engine, LLM providers and routing, voice enrollment |
-| `src/agents/`, `src/automation/` | Mac control agents and the reminder scheduler |
-| `src/local_ai/` | Hardware detection, model catalog, downloader, llama-server manager |
-| `src/macos/` | Permissions, global shortcut, launch at login, menu bar icon |
-| `src/ui/` | Python ↔ JS bridge and the web UI |
-| `assets/` | Icons and `VOICE_COMMANDS.md` |
-| `tests/unit`, `tests/checks` | Unit tests and self-check scripts |
+| [`src/main.py`](src/main.py) | App entry: window, menu bar icon, ⌥ Space |
+| [`src/core/`](src/core) | Assistant engine, LLM providers and routing, voice enrollment |
+| [`src/agents/`](src/agents), [`src/automation/`](src/automation) | Mac control agents and the reminder scheduler |
+| [`src/local_ai/`](src/local_ai) | Hardware detection, model catalog, downloader, llama-server manager |
+| [`src/macos/`](src/macos) | Permissions, global shortcut, launch at login, menu bar icon |
+| [`src/ui/`](src/ui) | Python ↔ JavaScript bridge and the web interface |
+| [`tests/unit`](tests/unit), [`tests/checks`](tests/checks) | Unit tests and self-check scripts |
+
+## 🗺️ Roadmap
+
+- [ ] Developer ID signing and notarization
+- [ ] Progress indicator while the speech model downloads on first launch
+- [ ] Voice lock (speaker enrollment) in the packaged app
+- [ ] Custom wake word and shortcut from Settings
+
+## 🙏 Built with
+
+[llama.cpp](https://github.com/ggml-org/llama.cpp) ·
+[faster-whisper](https://github.com/SYSTRAN/faster-whisper) ·
+[edge-tts](https://github.com/rany2/edge-tts) ·
+[pywebview](https://github.com/r0x0r/pywebview) ·
+[PyObjC](https://github.com/ronaldoussoren/pyobjc) ·
+[PyInstaller](https://github.com/pyinstaller/pyinstaller)
