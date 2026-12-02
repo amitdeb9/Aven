@@ -344,19 +344,34 @@ class Api:
     def get_settings(self) -> Dict[str, Any]:
         return app_config.load_settings()
 
+    REMINDER_SWITCHES = ("reminders_speak", "water_reminder", "break_reminder", "eye_reminder",
+                         "mic_off_reminder", "idle_checkin", "late_night_reminder", "news_briefing")
+    REMINDER_MINUTES = ("water_minutes", "break_minutes", "eye_minutes", "mic_off_minutes", "idle_minutes")
+
     def save_settings(self, updates: Dict[str, Any]) -> Dict[str, Any]:
         allowed = {"wake_word_enabled", "launch_at_login", "tts_voice", "auto_unload_minutes",
-                   "routing_mode", "active_model", "onboarding_complete"}
+                   "routing_mode", "active_model", "onboarding_complete", "openrouter_model", "news_time",
+                   *self.REMINDER_SWITCHES, *self.REMINDER_MINUTES}
         updates = {k: v for k, v in (updates or {}).items() if k in allowed}
         if "auto_unload_minutes" in updates:
             updates["auto_unload_minutes"] = max(1, min(120, int(updates["auto_unload_minutes"])))
+        for key in self.REMINDER_MINUTES:
+            if key in updates:
+                updates[key] = max(1, min(600, int(updates[key])))
+        for key in self.REMINDER_SWITCHES:
+            if key in updates:
+                updates[key] = bool(updates[key])
+        if "news_time" in updates and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(updates["news_time"])):
+            updates.pop("news_time")
+        if "openrouter_model" in updates:
+            updates["openrouter_model"] = str(updates["openrouter_model"]).strip()[:200]
         if updates.get("routing_mode") not in (None, *app_config.ROUTING_MODES):
             updates.pop("routing_mode")
         settings = app_config.save_settings(updates)
         if "launch_at_login" in updates:
             login_item.set_enabled(bool(updates["launch_at_login"]))
         apply_settings(settings)
-        if {"routing_mode", "active_model", "auto_unload_minutes"} & updates.keys():
+        if {"routing_mode", "active_model", "auto_unload_minutes", "openrouter_model"} & updates.keys():
             self._reconfigure_brain(settings)
         return settings
 
@@ -384,6 +399,117 @@ class Api:
     def reveal_logs(self) -> None:
         path = app_config.logs_dir() / "aven.log"
         subprocess.run(["open", "-R", str(path)] if path.exists() else ["open", str(app_config.logs_dir())], check=False)
+
+    # ── Reminders ──
+
+    def _scheduler(self):
+        engine = self._ui._engine
+        return getattr(engine, "scheduler", None) if engine else None
+
+    def list_reminders(self) -> Dict[str, Any]:
+        sched = self._scheduler()
+        if sched is None:
+            return {"ready": False, "items": []}
+        items = []
+        for task in sched.store.get_all_tasks():
+            if task.action_type != "reminder" or not task.enabled:
+                continue
+            items.append({"id": task.id, "message": (task.action_data or {}).get("message") or task.name,
+                          "next_run": task.next_run, "every_minutes": task.interval_minutes,
+                          "daily": bool(task.cron_expression)})
+        items.sort(key=lambda r: r["next_run"] or 0)
+        return {"ready": True, "items": items}
+
+    def add_reminder(self, message: str, minutes: int = 0, at_time: str = "") -> Dict[str, Any]:
+        sched = self._scheduler()
+        message = (message or "").strip()
+        if sched is None:
+            return {"ok": False, "error": "Aven is still starting — try again in a moment."}
+        if not message:
+            return {"ok": False, "error": "Type what Aven should remind you about."}
+        if at_time and not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", at_time):
+            return {"ok": False, "error": "Use a time like 17:30."}
+        minutes = int(minutes or 0)
+        if not at_time and minutes <= 0:
+            return {"ok": False, "error": "Choose when: in how many minutes, or at a time."}
+        sched.create_reminder(message, minutes=minutes, at_time=at_time)
+        return {"ok": True, **self.list_reminders()}
+
+    def delete_reminder(self, task_id: str) -> Dict[str, Any]:
+        sched = self._scheduler()
+        if sched is not None:
+            sched.cancel_task(task_id)
+        return self.list_reminders()
+
+    # ── Custom AI providers ──
+
+    def add_custom_provider(self, name: str, base_url: str, model: str, key: str = "") -> Dict[str, Any]:
+        from src.core.llm_router import custom_key_name
+        name, base_url, model = (name or "").strip(), (base_url or "").strip(), (model or "").strip()
+        if not name or not model or not re.match(r"^https?://", base_url):
+            return {"ok": False, "error": "Fill in a name, a base URL starting with https:// (or http://) and a model."}
+        settings = app_config.load_settings()
+        providers = list(settings.get("custom_providers") or [])
+        slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "custom"
+        pid, n = slug, 2
+        while any(p["id"] == pid for p in providers):
+            pid, n = f"{slug}-{n}", n + 1
+        providers.append({"id": pid, "name": name[:60], "base_url": base_url, "model": model[:200]})
+        app_config.set_secret(custom_key_name(pid), key or "")
+        settings = app_config.save_settings({"custom_providers": providers})
+        self._reconfigure_brain(settings)
+        return {"ok": True, "id": pid, "brain": self.brain_status()}
+
+    def delete_custom_provider(self, provider_id: str) -> Dict[str, Any]:
+        from src.core.llm_router import custom_key_name
+        settings = app_config.load_settings()
+        providers = [p for p in settings.get("custom_providers") or [] if p["id"] != provider_id]
+        app_config.set_secret(custom_key_name(provider_id), "")
+        settings = app_config.save_settings({"custom_providers": providers})
+        self._reconfigure_brain(settings)
+        return self.brain_status()
+
+    def test_provider(self, name: str) -> Dict[str, Any]:
+        """Send a tiny prompt to one provider so the user knows the key/URL work."""
+        llm = self._llm()
+        cand = next((c for c in (llm.candidates if llm else []) if c["name"] in (name, f"custom:{name}")), None)
+        if cand is None:
+            return {"ok": False, "error": "Not connected — save a key first (and pick a mode that uses the cloud)."}
+        try:
+            text = llm._generate_with(cand, "Reply with just the word OK.", None, None, cand["chat_model"], 0.0, 10)
+        except Exception as e:
+            return {"ok": False, "error": str(e)[:300]}
+        return {"ok": bool(text), "reply": text[:80], "error": "" if text else "Connected, but the reply was empty."}
+
+    # ── Updates ──
+
+    def check_update(self) -> Dict[str, Any]:
+        from src.core import updater
+        try:
+            return {"ok": True, **updater.check()}
+        except updater.UpdateError as e:
+            return {"ok": False, "error": str(e)}
+
+    def install_update(self) -> Dict[str, Any]:
+        from src.core import updater
+        try:
+            info = updater.check()
+        except updater.UpdateError as e:
+            return {"ok": False, "error": str(e)}
+        if not info["available"]:
+            return {"ok": False, "error": "You already have the latest version."}
+
+        def run() -> None:
+            try:
+                updater.install(info, on_progress=lambda p: self._ui.emit("update", **p))
+                self._ui.emit("update", state="restarting", percent=100)
+                time.sleep(1.0)
+                quit_app(self._ui)
+            except Exception as e:
+                log.exception("Update failed")
+                self._ui.emit("update", state="error", error=str(e))
+        threading.Thread(target=run, name="update", daemon=True).start()
+        return {"ok": True, "latest": info["latest"]}
 
     def complete_onboarding(self) -> None:
         app_config.save_settings({"onboarding_complete": True})
@@ -424,9 +550,13 @@ class Api:
         else:
             pill = "Basic mode"
         active = hardware.find_model(self._catalog, settings["active_model"]) if settings["active_model"] else None
+        from src.core.llm_router import custom_key_name
+        custom = [{**p, "has_key": bool(app_config.get_secret(custom_key_name(p["id"])))}
+                  for p in settings.get("custom_providers") or []]
         return {"catalog": catalog, "routing_mode": settings["routing_mode"],
                 "active_model": settings["active_model"], "active_model_name": active["name"] if active else None,
-                "keys": keys, "chain": chain, "pill": pill}
+                "keys": keys, "chain": chain, "pill": pill, "custom": custom,
+                "openrouter_model": settings.get("openrouter_model", "")}
 
     def set_api_key(self, provider: str, key: str) -> Dict[str, Any]:
         if provider not in CLOUD_KEYS:
@@ -526,3 +656,18 @@ def apply_settings(settings: Dict[str, Any]) -> None:
     Config.WAKE_WORD_ENABLED = bool(settings.get("wake_word_enabled", True))
     if settings.get("tts_voice"):
         Config.VOICE_NAME = settings["tts_voice"]
+    # Reminders
+    Config.REMINDERS_SPEAK = bool(settings.get("reminders_speak", True))
+    Config.WATER_REMINDER_ENABLED = bool(settings.get("water_reminder", True))
+    Config.WATER_REMINDER_MINUTES = int(settings.get("water_minutes", 45))
+    Config.BREAK_REMINDER_ENABLED = bool(settings.get("break_reminder", True))
+    Config.BREAK_REMINDER_MINUTES = int(settings.get("break_minutes", 60))
+    Config.EYE_REMINDER_ENABLED = bool(settings.get("eye_reminder", False))
+    Config.EYE_REMINDER_MINUTES = int(settings.get("eye_minutes", 20))
+    Config.MIC_OFF_REMINDER_ENABLED = bool(settings.get("mic_off_reminder", True))
+    Config.MIC_OFF_REMINDER_MINUTES = int(settings.get("mic_off_minutes", 25))
+    Config.IDLE_CHECKIN_ENABLED = bool(settings.get("idle_checkin", True))
+    Config.PROACTIVE_IDLE_THRESHOLD = int(settings.get("idle_minutes", 20)) * 60
+    Config.LATE_NIGHT_ENABLED = bool(settings.get("late_night_reminder", True))
+    Config.NEWS_BRIEFING_ENABLED = bool(settings.get("news_briefing", True))
+    Config.NEWS_BRIEFING_TIME = settings.get("news_time") or "09:00"

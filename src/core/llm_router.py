@@ -12,6 +12,7 @@ the first request and unloads after the idle timeout.
 
 import json
 import logging
+import re
 import threading
 import types
 import urllib.error
@@ -19,13 +20,20 @@ import urllib.request
 from typing import Any, Callable, Dict, List, Optional
 
 from src import config as app_config
-from src.core.llm_provider import LLMProvider
+from src.core.llm_provider import LLMConfig, LLMProvider
 from src.local_ai import downloader, hardware
 from src.local_ai.server_manager import LOOPBACK_OPENER, LlamaServerManager
 
 logger = logging.getLogger("aven")
 
 LOCAL_PROVIDER = "aven_local"
+CUSTOM_PREFIX = "custom:"
+_OPENROUTER_DEFAULT_MODEL = LLMConfig.OPENROUTER_CHAT_MODEL
+
+
+def custom_key_name(provider_id: str) -> str:
+    """secrets.json entry that holds a custom provider's API key."""
+    return f"CUSTOM_{re.sub(r'[^A-Za-z0-9]', '_', provider_id).upper()}_API_KEY"
 LOCAL_REQUEST_TIMEOUT = 180  # first answer on an 8 GB Mac includes model load time
 
 
@@ -99,9 +107,12 @@ class RoutedLLM(LLMProvider):
         """Apply routing mode / active model changes (e.g. from the Settings UI)."""
         settings = settings or app_config.load_settings()
         self.mode = settings.get("routing_mode", app_config.ROUTING_CLOUD_ONLY)
+        LLMConfig.OPENROUTER_CHAT_MODEL = (settings.get("openrouter_model") or "").strip() or _OPENROUTER_DEFAULT_MODEL
         self._setup_local(settings)
         self._build_candidates()
         cloud = [c for c in self.candidates if c["name"] != LOCAL_PROVIDER]
+        if self.mode != app_config.ROUTING_OFFLINE_ONLY:
+            cloud = self._custom_candidates(settings) + cloud  # ones you added yourself go first
         local = [self._local_candidate()] if self.local_model and self.mode != app_config.ROUTING_CLOUD_ONLY else []
 
         if self.mode == app_config.ROUTING_OFFLINE_ONLY:
@@ -135,6 +146,18 @@ class RoutedLLM(LLMProvider):
         else:
             self.manager.set_model(path, model["context"])
             self.manager.set_idle_timeout(idle)
+
+    def _custom_candidates(self, settings: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """OpenAI-compatible providers added in Settings → AI Brain → Add custom AI."""
+        out = []
+        for p in settings.get("custom_providers") or []:
+            if not p.get("base_url") or not p.get("model"):
+                continue
+            key = app_config.get_secret(custom_key_name(p["id"])) or "not-needed"
+            client = self._openai_client(p["base_url"].rstrip("/"), key)
+            if client:
+                out.append(self._candidate(CUSTOM_PREFIX + p["id"], client, p["model"], p.get("vision_model") or p["model"]))
+        return out
 
     def _local_candidate(self) -> Dict[str, Any]:
         client = LocalChatClient(self.manager, on_status=self._status)

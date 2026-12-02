@@ -60,6 +60,7 @@
     if (name === "general") renderGeneral();
     if (name === "brain") refreshBrain();
     if (name === "commands") renderCommands();
+    if (name === "reminders") renderReminders();
     if (name === "logs") { refreshLogs(); logTimer = setInterval(refreshLogs, 1000); }
     if (name === "about") $("#about-version").textContent = `Version ${boot.version} · ${boot.hardware.label}`;
   }
@@ -149,10 +150,10 @@
     $("#key-list").innerHTML = boot.providers.map((p) => `
       <div class="row key-row" data-provider="${esc(p.id)}">
         <span><b>${esc(p.label)}</b><small>${brain.keys[p.id] ? `<span class="key-set">✓ Connected</span>` : `<a href="#" class="link" data-url="${esc(p.url)}">Get a free key →</a>`}</small></span>
-        <span class="key-input"><input type="password" placeholder="${brain.keys[p.id] ? "Replace key" : "Paste API key"}" autocomplete="off"><button class="btn">Save</button></span>
+        <span class="key-input"><input type="password" placeholder="${brain.keys[p.id] ? "Replace key" : "Paste API key"}" autocomplete="off"><button class="btn" data-save>Save</button>${brain.keys[p.id] ? `<button class="btn ghost" data-test="${p.id === "gemini" ? "google" : esc(p.id)}">Test</button>` : ""}</span>
       </div>`).join("");
     $$("#key-list [data-provider]").forEach((row) => {
-      $("button", row).onclick = async () => {
+      $("[data-save]", row).onclick = async () => {
         const input = $("input", row);
         const res = await api.set_api_key(row.dataset.provider, input.value);
         brain = res.brain; renderBrain(); setSideStatus();
@@ -161,7 +162,59 @@
       const link = $("a", row);
       if (link) link.onclick = (ev) => { ev.preventDefault(); api.open_url(link.dataset.url); };
     });
+    $("#or-model").value = brain.openrouter_model || "";
+    $("#custom-list").innerHTML = (brain.custom || []).length ? brain.custom.map((p) => `
+      <div class="row" data-custom="${esc(p.id)}">
+        <span><b>${esc(p.name)}</b><small>${esc(p.model)} · ${esc(p.base_url)}${p.has_key ? "" : " · no key"}</small></span>
+        <span class="row-btns"><button class="btn ghost" data-test="${esc(p.id)}">Test</button><button class="btn ghost danger" data-remove>Remove</button></span>
+      </div>`).join("") : `<p class="empty-row" style="border:0">Add any OpenAI-compatible service — OpenAI, Groq, DeepSeek, Mistral, Ollama, LM Studio…</p>`;
+    $$("#custom-list [data-custom]").forEach((row) => {
+      $("[data-remove]", row).onclick = async () => {
+        if (await confirmBox("Remove this AI provider and its key?", "Remove")) { brain = await api.delete_custom_provider(row.dataset.custom); renderBrain(); setSideStatus(); }
+      };
+    });
+    $$("[data-test]").forEach((b) => (b.onclick = async () => {
+      b.disabled = true; b.textContent = "Testing…";
+      const r = await api.test_provider(b.dataset.test);
+      b.disabled = false; b.textContent = "Test";
+      toast(r.ok ? `✓ Works — replied “${r.reply}”` : `✗ ${r.error}`, 5000);
+    }));
   }
+
+  $("#or-model-save").onclick = async () => {
+    await api.save_settings({ openrouter_model: $("#or-model").value });
+    toast($("#or-model").value.trim() ? "OpenRouter model saved" : "Using the default OpenRouter model");
+  };
+
+  // ── Custom AI providers ──
+  const PRESETS = [
+    { name: "OpenAI", url: "https://api.openai.com/v1", model: "gpt-4o-mini" },
+    { name: "Groq", url: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile" },
+    { name: "DeepSeek", url: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+    { name: "Mistral", url: "https://api.mistral.ai/v1", model: "mistral-small-latest" },
+    { name: "Together", url: "https://api.together.xyz/v1", model: "meta-llama/Llama-3.3-70B-Instruct-Turbo" },
+    { name: "Ollama", url: "http://localhost:11434/v1", model: "llama3.2" },
+    { name: "LM Studio", url: "http://localhost:1234/v1", model: "local-model" },
+  ];
+  $("#custom-presets").innerHTML = PRESETS.map((p, i) => `<button class="chip" data-preset="${i}">${esc(p.name)}</button>`).join("");
+  $$("[data-preset]").forEach((c) => (c.onclick = () => {
+    const p = PRESETS[+c.dataset.preset];
+    $("#cp-name").value = p.name; $("#cp-url").value = p.url; $("#cp-model").value = p.model; $("#cp-key").focus();
+  }));
+  $("#custom-add").onclick = () => {
+    for (const id of ["cp-name", "cp-url", "cp-model", "cp-key"]) $(`#${id}`).value = "";
+    $("#cp-error").classList.add("hidden");
+    $("#custom-modal").classList.remove("hidden");
+    $("#cp-name").focus();
+  };
+  $("#cp-cancel").onclick = () => $("#custom-modal").classList.add("hidden");
+  $("#cp-save").onclick = async () => {
+    const r = await api.add_custom_provider($("#cp-name").value, $("#cp-url").value, $("#cp-model").value, $("#cp-key").value);
+    if (!r.ok) { $("#cp-error").textContent = r.error; $("#cp-error").classList.remove("hidden"); return; }
+    $("#custom-modal").classList.add("hidden");
+    brain = r.brain; renderBrain(); setSideStatus();
+    toast("Added — use Test to check it works");
+  };
 
   async function startDownload(id) {
     let res = await api.download_model(id, false);
@@ -188,6 +241,93 @@
     if (obStep === 2 && !$("#onboarding").classList.contains("hidden")) renderObModel();
   });
   on("brain", (e) => { brain = e.brain; if (page === "brain") renderBrain(); setSideStatus(); });
+
+  // ── Reminders ──
+  const MINUTE_CHOICES = [5, 10, 15, 20, 25, 30, 45, 60, 90, 120, 180];
+  const minuteLabel = (m) => (m < 60 ? `every ${m} min` : m === 60 ? "every hour" : `every ${m / 60} hours`);
+
+  async function renderReminders() {
+    const s = await api.get_settings();
+    $$("[data-sw]").forEach((el) => (el.checked = !!s[el.dataset.sw]));
+    $$("[data-min]").forEach((sel) => {
+      const cur = +s[sel.dataset.min];
+      const opts = MINUTE_CHOICES.includes(cur) ? MINUTE_CHOICES : [...MINUTE_CHOICES, cur].sort((a, b) => a - b);
+      sel.innerHTML = opts.map((m) => `<option value="${m}">${sel.dataset.min === "idle_minutes" ? `after ${m} min` : minuteLabel(m)}</option>`).join("");
+      sel.value = String(cur);
+    });
+    $("#news-time").value = s.news_time || "09:00";
+    renderReminderList(await api.list_reminders());
+  }
+
+  function whenText(r) {
+    const t = new Date(r.next_run * 1000);
+    const mins = Math.round((t - Date.now()) / 60000);
+    const clock = t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    if (mins <= 0) return "now";
+    if (mins < 60) return `in ${mins} min · ${clock}`;
+    return t.toDateString() === new Date().toDateString() ? `today at ${clock}` : `${t.toLocaleDateString([], { weekday: "short" })} at ${clock}`;
+  }
+
+  function renderReminderList(res) {
+    const list = $("#rem-list");
+    if (!res.ready) { list.innerHTML = `<p class="empty-row">Aven is still starting…</p>`; return; }
+    list.innerHTML = res.items.length ? res.items.map((r) => `
+      <div class="row rem-item" data-id="${esc(r.id)}">
+        <span><b>${esc(r.message)}</b><small class="when">${whenText(r)}</small></span>
+        <button class="btn ghost danger" data-del>Delete</button>
+      </div>`).join("") : `<p class="empty-row">No reminders yet.</p>`;
+    $$("#rem-list [data-id]").forEach((row) => ($("[data-del]", row).onclick = async () => renderReminderList(await api.delete_reminder(row.dataset.id))));
+  }
+
+  $$("[data-sw]").forEach((el) => (el.onchange = () => api.save_settings({ [el.dataset.sw]: el.checked })));
+  $$("[data-min]").forEach((sel) => (sel.onchange = () => api.save_settings({ [sel.dataset.min]: +sel.value })));
+  $("#news-time").onchange = (e) => api.save_settings({ news_time: e.target.value });
+  $("#rem-when").onchange = (e) => $("#rem-at").classList.toggle("hidden", e.target.value !== "at");
+  $("#rem-add").onclick = async () => {
+    const when = $("#rem-when").value;
+    const r = when === "at"
+      ? await api.add_reminder($("#rem-text").value, 0, $("#rem-at").value)
+      : await api.add_reminder($("#rem-text").value, +when, "");
+    if (!r.ok) { toast(r.error, 4000); return; }
+    $("#rem-text").value = "";
+    renderReminderList(r);
+    toast("Reminder added ✓");
+  };
+  $("#rem-text").onkeydown = (e) => { if (e.key === "Enter") $("#rem-add").click(); };
+
+  // ── Updates ──
+  async function checkUpdates() {
+    const st = $("#update-status");
+    $("#update-install").classList.add("hidden");
+    st.className = "muted";
+    st.textContent = "Checking…";
+    const r = await api.check_update();
+    if (!r.ok) { st.textContent = r.error; return; }
+    if (r.available) {
+      st.innerHTML = `<b class="ok-text">Aven ${esc(r.latest)} is available</b> — you have ${esc(r.current)}.`;
+      if (r.can_install) $("#update-install").classList.remove("hidden");
+      else st.innerHTML += "<br>Running from source: update with git pull.";
+    } else if (r.newer_without_download) {
+      st.textContent = `Aven ${r.latest} is being prepared for your Mac — check again soon.`;
+    } else {
+      st.innerHTML = `<span class="ok-text">✓ You’re up to date</span> (version ${esc(r.current)}).`;
+    }
+  }
+  $("#update-check").onclick = checkUpdates;
+  $("#update-install").onclick = async () => {
+    $("#update-install").classList.add("hidden");
+    $("#update-progress").classList.remove("hidden");
+    $("#update-status").textContent = "Downloading update…";
+    const r = await api.install_update();
+    if (!r.ok) { $("#update-status").textContent = r.error; $("#update-progress").classList.add("hidden"); }
+  };
+  on("update", (u) => {
+    const bar = $("#update-progress i");
+    if (u.state === "downloading") { bar.style.width = `${u.percent}%`; $("#update-status").textContent = `Downloading update… ${Math.floor(u.percent)}%`; }
+    if (u.state === "installing") $("#update-status").textContent = "Installing…";
+    if (u.state === "restarting") $("#update-status").textContent = "Restarting Aven with the new version…";
+    if (u.state === "error") { $("#update-status").textContent = u.error; $("#update-progress").classList.add("hidden"); $("#update-install").classList.remove("hidden"); }
+  });
 
   // ── Commands ──
   async function renderCommands() {

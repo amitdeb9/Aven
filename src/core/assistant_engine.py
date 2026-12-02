@@ -237,6 +237,17 @@ class Config:
     PROACTIVE_INTERVAL = 10                                                    # Check timers every 10 seconds
     MIC_OFF_REMINDER_MINUTES = int(os.getenv("MIC_OFF_REMINDER_MINUTES", "25")) # Every 25 minutes while mic is off
     WATER_REMINDER_MINUTES = int(os.getenv("WATER_REMINDER_MINUTES", "45"))     # Every 45 minutes (always)
+    # Switches and extra timers, set live from Settings → Reminders
+    REMINDERS_SPEAK = True
+    WATER_REMINDER_ENABLED = True
+    BREAK_REMINDER_ENABLED = True
+    BREAK_REMINDER_MINUTES = 60
+    EYE_REMINDER_ENABLED = False
+    EYE_REMINDER_MINUTES = 20
+    MIC_OFF_REMINDER_ENABLED = True
+    IDLE_CHECKIN_ENABLED = True
+    LATE_NIGHT_ENABLED = True
+    NEWS_BRIEFING_ENABLED = True
 
     # Conversation memory
     MAX_HISTORY_TURNS = 12   # how many user/assistant turns to keep
@@ -2408,6 +2419,8 @@ class ProactiveAssistant:
         self._last_proactive = now
         self._last_water_reminder = now
         self._last_mic_off_reminder = now
+        self._last_break_reminder = now
+        self._last_eye_reminder = now
         # Remembered on disk so relaunching Aven doesn't read the news again
         self._news_state_path = str(app_config.user_data_path("memory/proactive.json"))
         self._last_news_date = self._load_news_date()
@@ -2427,6 +2440,8 @@ class ProactiveAssistant:
         now = time.time()
         self._last_water_reminder = now
         self._last_mic_off_reminder = now
+        self._last_break_reminder = now
+        self._last_eye_reminder = now
         threading.Thread(target=self._loop, daemon=True, name="proactive").start()
         logger.info(
             f"🤖 Proactive assistant started (Water: every {Config.WATER_REMINDER_MINUTES}m, "
@@ -2464,28 +2479,41 @@ class ProactiveAssistant:
 
         now = time.time()
 
-        # 1. Water Reminder — strictly every 45 minutes (fires whether mic is ON or OFF!)
-        water_interval = Config.WATER_REMINDER_MINUTES * 60
-        if (now - self._last_water_reminder) >= water_interval:
+        # 1. Water Reminder — every N minutes (fires whether mic is ON or OFF!)
+        if not Config.WATER_REMINDER_ENABLED:
             self._last_water_reminder = now
-            msg = random.choice(self._WATER_MSGS)
-            self._notify("💧 Water Reminder", msg)
-            self._say(msg)
+        elif (now - self._last_water_reminder) >= Config.WATER_REMINDER_MINUTES * 60:
+            self._last_water_reminder = now
+            self._remind("💧 Water Reminder", random.choice(self._WATER_MSGS))
             return
 
-        # 2. Daily news briefing — once per day, after NEWS_BRIEFING_TIME
-        if self._news_due():
+        # 2. Take a break — stand up and stretch
+        if not Config.BREAK_REMINDER_ENABLED:
+            self._last_break_reminder = now
+        elif (now - self._last_break_reminder) >= Config.BREAK_REMINDER_MINUTES * 60:
+            self._last_break_reminder = now
+            self._remind("🧘 Take a Break", random.choice(self._BREAK_MSGS))
+            return
+
+        # 3. Rest your eyes (20-20-20)
+        if not Config.EYE_REMINDER_ENABLED:
+            self._last_eye_reminder = now
+        elif (now - self._last_eye_reminder) >= Config.EYE_REMINDER_MINUTES * 60:
+            self._last_eye_reminder = now
+            self._remind("👀 Rest Your Eyes", random.choice(self._EYE_MSGS))
+            return
+
+        # 4. Daily news briefing — once per day, after NEWS_BRIEFING_TIME
+        if Config.NEWS_BRIEFING_ENABLED and self._news_due():
             self._say(SystemControl.get_news_briefing(Config.NEWS_TOPICS))
             return
 
-        # 3. If Microphone is OFF → remind every 25 minutes that mic is off
+        # 5. If Microphone is OFF → remind every N minutes that mic is off
         if not self.is_mic_on():
             mic_off_interval = Config.MIC_OFF_REMINDER_MINUTES * 60
-            if (now - self._last_mic_off_reminder) >= mic_off_interval:
+            if Config.MIC_OFF_REMINDER_ENABLED and (now - self._last_mic_off_reminder) >= mic_off_interval:
                 self._last_mic_off_reminder = now
-                msg = random.choice(self._MIC_OFF_MSGS)
-                self._notify("🔇 Microphone Off", msg)
-                self._say(msg)
+                self._remind("🔇 Microphone Off", random.choice(self._MIC_OFF_MSGS))
             return
         else:
             # Keep mic-off timer fresh while mic is on
@@ -2497,13 +2525,32 @@ class ProactiveAssistant:
 
         # Late night check (after 11 PM)
         hour = datetime.now().hour
-        if hour >= Config.PROACTIVE_LATE_NIGHT_HOUR or hour < 5:
+        if Config.LATE_NIGHT_ENABLED and (hour >= Config.PROACTIVE_LATE_NIGHT_HOUR or hour < 5):
             self._say(random.choice(self._LATE_MSGS))
             return
 
-        # Idle check-in (after 20 minutes of no user activity)
-        if now - self.get_last_activity() >= Config.PROACTIVE_IDLE_THRESHOLD:
+        # Idle check-in (after N minutes of no user activity)
+        if Config.IDLE_CHECKIN_ENABLED and now - self.get_last_activity() >= Config.PROACTIVE_IDLE_THRESHOLD:
             self._say(random.choice(self._IDLE_MSGS))
+
+    _BREAK_MSGS = [
+        "Boss, time for a short break. Stand up, stretch, and roll your shoulders.",
+        "You've been at it for a while, Boss. Take five minutes to rest and move around.",
+        "Quick break time, Boss. A short walk will recharge you.",
+    ]
+    _EYE_MSGS = [
+        "Rest your eyes, Boss. Look at something 20 feet away for 20 seconds.",
+        "Eye break, Boss. Look away from the screen for a moment and blink a few times.",
+    ]
+
+    def _remind(self, title: str, msg: str):
+        """A timed reminder: always a notification, spoken too unless turned off."""
+        self._notify(title, msg)
+        if Config.REMINDERS_SPEAK:
+            self._say(msg)
+        else:
+            logger.info(f"🤖 Proactive (silent): {msg}")
+            self._last_proactive = time.time()
 
     NEWS_LAUNCH_GRACE = 180  # never talk over the user right after Aven starts
 

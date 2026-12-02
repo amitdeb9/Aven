@@ -152,6 +152,7 @@ def main() -> None:
             from AppKit import NSApp
             update_activation()
             settings_win.show()
+            AppHelper.callAfter(style_settings_window)  # the window may only exist after its first show
             NSApp.activateIgnoringOtherApps_(True)
         AppHelper.callAfter(show)
         ui.emit("navigate", view=page)
@@ -186,16 +187,27 @@ def main() -> None:
     ui.attach_window("popover", popover)
     ui.attach_window("settings", settings_win)
     settings_win.events.closing += on_settings_closing
+    settings_win.events.shown += lambda: AppHelper.callAfter(style_settings_window)
 
-    def style_settings_window() -> None:
+    def style_settings_window() -> None:  # main thread
         """Sidebar under the traffic lights: full-size content + transparent title bar."""
+        from AppKit import NSColor
         native = settings_win.native
         if native is None:
-            return
+            return  # not created yet; the "shown" event applies the style
         native.setStyleMask_(native.styleMask() | (1 << 15))   # NSWindowStyleMaskFullSizeContentView
         native.setTitlebarAppearsTransparent_(True)
         native.setTitleVisibility_(1)                          # NSWindowTitleHidden
         native.setMovableByWindowBackground_(False)
+        # pywebview paints an opaque bar behind the title; make it see-through
+        try:
+            bar = native.contentView().superview().subviews().lastObject()
+            if bar is not None and bar.respondsToSelector_("setBackgroundColor:"):
+                bar.setBackgroundColor_(NSColor.clearColor())
+        except Exception:
+            log.debug("Title bar tweak skipped", exc_info=True)
+        log.info("Settings window styled (full-size content: %s, title hidden: %s)",
+                 bool(native.styleMask() & (1 << 15)), native.titleVisibility() == 1)
 
     def setup_native() -> None:
         from src.macos import hotkey, status_item
@@ -217,7 +229,9 @@ def main() -> None:
         except hotkey.HotkeyError as e:
             log.warning("Global shortcut unavailable: %s", e)
             ui.emit("notice", text=f"Shortcut unavailable: {e}")
-        if not first_launch:
+        if os.environ.get("AVEN_SELFTEST_SETTINGS"):  # developer check: open Settings at launch
+            open_settings(os.environ["AVEN_SELFTEST_SETTINGS"])
+        elif not first_launch:
             show_popover()  # show where Aven lives once at launch; it hides on the next click elsewhere
 
     def on_started() -> None:
