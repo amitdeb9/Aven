@@ -28,6 +28,9 @@ control your Mac, search the web, or just answer a question.
 |---|---|
 | 🎙️ **Hands-free** | Always listening for “Hey Aven” with neural voice detection — or press ⌥ Space. |
 | 🖥️ **Full Mac control** | Open and quit apps, manage windows, volume, brightness, dark mode, screenshots, files and shell commands. |
+| 📚 **590+ commands, no AI needed** | Wi-Fi and Bluetooth, System Settings panes, keyboard shortcuts, calendar, mail, music, world clock, date maths, unit and currency conversion, clipboard tools, 90 web sites and 40 site searches — all instant and offline-first. |
+| 🔗 **Chains & routines** | “Open Safari and then take a screenshot.” Save your own with “create a routine called study time that does …”, schedule anything with “every day at 9 am …”. |
+| 🤖 **An agent, not just a chatbot** | With an AI brain, Aven plans multi-step tasks and carries them out with tools: its own commands, the shell, files, the web, your screen, memory and skills. |
 | ⏰ **Reminders that understand you** | “Remind me in 10 minutes to stretch”, “tell me to call mom at 9 pm”. |
 | 🧠 **Your choice of AI brain** | Cloud (Gemini, OpenRouter, Grok) with automatic fallback, a private offline model, or both. |
 | 🔒 **Offline & private** | One-click download of a local model matched to your Mac’s memory. Nothing leaves your Mac. |
@@ -136,7 +139,48 @@ Hey Aven, take a screenshot
 Hey Aven, what's on my screen?
 ```
 
+A few more, none of which need an AI brain:
+
+```text
+Hey Aven, set volume to 40                     Hey Aven, turn off wifi
+Hey Aven, what's on my calendar today?         Hey Aven, how many days until Friday?
+Hey Aven, what time is it in Tokyo?            Hey Aven, convert 5 gallons to liters
+Hey Aven, will it rain tomorrow?               Hey Aven, translate good morning to Spanish
+Hey Aven, make the clipboard uppercase         Hey Aven, generate a password
+Hey Aven, open Safari and then take a screenshot
+Hey Aven, start meeting mode                   Hey Aven, every day at 9 am tell me the weather
+Hey Aven, stop                                 (cuts off whatever Aven is saying or doing)
+```
+
 The full list is in **Settings → Commands** and in [`assets/VOICE_COMMANDS.md`](assets/VOICE_COMMANDS.md).
+The Commands page also has a box to **type** any command instead of saying it — handy for trying things out.
+
+## 🤖 The agent
+
+Anything Aven's built-in commands don't cover goes to its agent, which works the way
+[OpenClaw](https://github.com/openclaw/openclaw) does: the AI brain reads your request, picks a tool, looks at
+the result, and repeats until the job is done — then tells you in a sentence.
+
+```text
+Hey Aven, find the three biggest files in my Downloads and tell me their names
+Hey Aven, research the best budget mechanical keyboards and save notes to my Desktop
+Hey Aven, clean up my downloads            (asks before moving anything)
+Hey Aven, what does this error mean?       (looks at your screen)
+Hey Aven, commit my changes in the aven project
+```
+
+| Piece | What it is |
+|---|---|
+| **Tools** | Aven's 590+ commands, shell, files, web lookup and page reading, screen reading, clicking and typing, clipboard, memory, scheduling, messages. Risky shell commands, deletes, overwrites and messages always ask you first. |
+| **Skills** | Step-by-step playbooks in `SKILL.md` files. Nine are built in (daily briefing, research, tidy downloads, git helper, draft message, explain screen, focus session, end of day, system check-up). Add your own: “Hey Aven, open the skills folder”. |
+| **Memory** | Plain Markdown you can read and edit: `SOUL.md` (personality), `USER.md` (about you), `MEMORY.md` (facts it saved), and a log per day. “Hey Aven, open your memory file”. |
+| **Heartbeat** | Optional check-in every 30 minutes that follows your `HEARTBEAT.md` list and speaks only when something needs you. Off by default: “Hey Aven, turn on heartbeat”. |
+| **Scheduled tasks** | “Every day at 9 am brief me on my day” runs the request at that time and reads you the result. |
+
+The agent needs an AI brain (cloud key or offline model — see below). Bigger models plan better: the 2 GB
+offline brain handles simple tool use; multi-step work is more reliable with a cloud model or a 9B+ local one.
+Without a search key the agent looks things up on Wikipedia, DuckDuckGo instant answers and Google News;
+for a full web search put a `BRAVE_SEARCH_API_KEY` or `TAVILY_API_KEY` in `secrets.json` (Aven's data folder).
 
 ## 🩺 If Aven doesn't respond
 
@@ -144,7 +188,9 @@ The full list is in **Settings → Commands** and in [`assets/VOICE_COMMANDS.md`
 |---|---|---|
 | Nothing happens when you say “Hey Aven…” | **Listen for “Hey Aven”** is off | Settings → General → switch it on, or press <kbd>⌥</kbd> <kbd>Space</kbd> before speaking |
 | The panel says **Allow Microphone / Mac Control →** | macOS is blocking Aven — installing a new copy of the app can reset this | Click the link; Aven clears the old entry and macOS asks again |
-| Commands work but questions get a stock answer | No AI brain yet (“Basic mode”) | Settings → AI Brain → paste a free API key or download an offline brain |
+| Commands work but questions get a stock answer | No AI brain yet (“Basic mode”) — built-in commands and Wikipedia answers still work | Settings → AI Brain → paste a free API key or download an offline brain |
+| “I need the Mac Control permission” | Keyboard shortcuts, typing and locking need Accessibility | Settings → General → allow **Mac Control** |
+| Calendar / Mail / Reminders commands fail the first time | macOS asks once per app before Aven may talk to it | Click **OK** on the macOS prompt, then say it again |
 | Replies come late | Slow internet: the online voice takes too long | Nothing to do — after 5 s Aven answers with the Mac's own voice |
 
 **Settings → Logs** shows what Aven heard and why it ignored something.
@@ -156,6 +202,12 @@ The full list is in **Settings → Commands** and in [`assets/VOICE_COMMANDS.md`
 - The offline brain listens on `127.0.0.1` only — unless you switch on **Use on other devices**; then it's
   reachable on your local network and every request needs your secret API key.
 - Diagnostic logs are **off** by default.
+- Lookup commands contact a public service only when you use them, and send only the thing you asked about:
+  weather (wttr.in), Wikipedia, dictionary (dictionaryapi.dev, Datamuse), translation (MyMemory), exchange rates
+  (open.er-api.com), crypto prices (CoinGecko), Hacker News, Google News, DuckDuckGo instant answers.
+  Everything else in the command library runs on your Mac.
+- The agent's memory, skills and daily logs are plain files in `~/Library/Application Support/Aven/workspace/`.
+  Delete them whenever you like.
 
 ## 🏗️ How it works
 

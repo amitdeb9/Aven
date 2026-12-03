@@ -283,9 +283,12 @@ class HeartbeatScheduler:
                 logger.warning(f"No handler for action type: {task.action_type}")
                 task.last_error = f"No handler for {task.action_type}"
 
-            # Schedule next run
+            # Schedule next run; a finished one-shot is removed so tasks.json doesn't grow forever
             task.schedule_next()
-            self.store.update_task(task)
+            if task.is_expired or (not task.enabled and not task.interval_minutes and not task.cron_expression):
+                self.store.remove_task(task.id)
+            else:
+                self.store.update_task(task)
 
         except Exception as e:
             logger.error(f"Task execution error: {e}")
@@ -361,9 +364,35 @@ class HeartbeatScheduler:
             action_data=action_data,
             interval_minutes=interval_minutes,
             cron_expression=cron,
-            next_run=time.time() + (interval_minutes * 60 if interval_minutes else 60),
         )
+        # A daily (cron) task first runs at its time of day, not a minute from now
+        task.next_run = time.time() + interval_minutes * 60 if interval_minutes else task._next_cron_time()
 
+        self.store.add_task(task)
+        return task
+
+    def create_task(self, name: str, action_type: str, action_data: Dict, next_run: float = 0.0,
+                    interval_minutes: int = 0, cron: str = "", max_runs: int = 0) -> ScheduledTask:
+        """Create any task: one-shot (max_runs=1), every N minutes, or daily via a "M H * * *" cron."""
+        self._task_counter += 1
+        task = ScheduledTask(
+            id=f"task_{self._task_counter}_{int(time.time())}",
+            name=name,
+            description=name,
+            action_type=action_type,
+            action_data=action_data,
+            interval_minutes=interval_minutes,
+            cron_expression=cron,
+            max_runs=max_runs,
+        )
+        if next_run:
+            task.next_run = next_run
+        elif interval_minutes:
+            task.next_run = time.time() + interval_minutes * 60
+        elif cron:
+            task.next_run = task._next_cron_time()
+        else:
+            task.next_run = time.time() + 60
         self.store.add_task(task)
         return task
 

@@ -156,6 +156,10 @@ button.card:hover { background: var(--glass-hi); }
 .key-input input { width: 220px; }
 .key-set { color: var(--green); font-weight: 600; }
 .search { width: 100%; margin-bottom: 4px; }
+.try-row { display: flex; gap: 8px; margin-bottom: 6px; }
+.try-row input { flex: 1; min-width: 0; }
+.try-result { min-height: 2.6em; margin-bottom: 10px; color: var(--text); }
+.row.cmd { cursor: pointer; }
 .cmd q { quotes: "“" "”"; font-weight: 600; }
 .cmd-action { color: var(--muted); text-align: right; max-width: 45%; }
 .page-fill { display: flex; flex-direction: column; overflow: hidden; }

@@ -161,6 +161,27 @@ except ImportError:
     ScheduledTask = None
 
 try:
+    import src.commands  # noqa: F401  (registers the command library)
+    from src.commands import registry as command_registry
+    from src.commands.registry import Context as CommandContext
+except Exception as _e:  # the engine still runs on its built-in rules
+    print(f"Command library unavailable: {_e}")
+    command_registry = None
+    CommandContext = None
+
+try:
+    from src.agent import AgentLoop, workspace as agent_workspace, skills as agent_skills
+    from src.agent.tools import build_tools
+    from src.agent.heartbeat import Heartbeat
+except Exception as _e:
+    print(f"Agent engine unavailable: {_e}")
+    AgentLoop = None
+    agent_workspace = None
+    agent_skills = None
+    build_tools = None
+    Heartbeat = None
+
+try:
     from src.core.menubar import JarvisMenuBar, RUMPS_AVAILABLE
 except ImportError:
     JarvisMenuBar = None
@@ -180,6 +201,15 @@ class Config:
     WAKE_PREFIXES = ("hey", "hi", "hay", "ok", "okay", "hello")
     # False = only listen after the global shortcut (Option+Space)
     WAKE_WORD_ENABLED = True
+    # What "aven" is often heard as. At the very start of a phrase that is otherwise a known
+    # command ("even open safari"), these count as the wake word.
+    WAKE_SOUNDALIKES = frozenset(["even", "evan", "avon", "haven", "heaven", "ivan", "eben", "avan",
+                                  "aben", "evon", "avion", "ebon"])
+    # Conversation mode: after "Hey Aven" (or ⌥ Space) Aven stays awake, so the next commands
+    # need no wake word. It dozes off after FOLLOWUP_SECONDS without a command.
+    CONVERSATION_MODE = True
+    FOLLOWUP_SECONDS = 20.0
+    WAKE_ONLY_SECONDS = 8.0    # the window when conversation mode is off (just "Hey Aven", then the command)
 
     # API
     _RAW_KEY = os.getenv("GEMINI_API_KEY", "").strip().strip('"').strip("'")
@@ -188,9 +218,9 @@ class Config:
     GEMINI_API_KEY: str = _RAW_KEY if _RAW_KEY and not _RAW_KEY.lower().startswith("your_key") and len(_RAW_KEY) > 15 else ""
 
     # Models
-    CHAT_MODEL    = "gemini-1.5-flash"       # fast conversation
-    INTENT_MODEL  = "gemini-1.5-flash-8b"    # ultra-fast intent parsing
-    VISION_MODEL  = "gemini-1.5-flash"       # screen reading (supports vision)
+    CHAT_MODEL    = "gemini-flash-latest"    # fast conversation
+    INTENT_MODEL  = "gemini-flash-lite-latest"  # (legacy name; routing uses llm_provider)
+    VISION_MODEL  = "gemini-flash-latest"    # screen reading (supports vision)
 
     # Voice
     TTS_ENGINE = os.getenv("TTS_ENGINE", "edge-tts").lower().strip()  # edge-tts (neural) | say (macOS)
@@ -223,10 +253,11 @@ class Config:
     VAD_START_PROB     = float(os.getenv("VAD_START_PROB", "0.5"))    # prob to treat a frame as speech
     VAD_END_PROB       = float(os.getenv("VAD_END_PROB", "0.20"))     # low hysteresis so soft ending words aren't clipped
     PRE_ROLL_SECONDS   = float(os.getenv("PRE_ROLL_SECONDS", "0.5"))  # audio kept before speech starts (no clipped first word)
-    END_SILENCE_SECONDS = float(os.getenv("END_SILENCE_SECONDS", "0.7"))  # pause that ends a command (split commands are re-joined)
+    END_SILENCE_SECONDS = float(os.getenv("END_SILENCE_SECONDS", "0.55"))  # pause that ends a command (split commands are re-joined)
     MAX_UTTERANCE_SECONDS = float(os.getenv("MAX_UTTERANCE_SECONDS", "15"))
     MIN_UTTERANCE_SECONDS = float(os.getenv("MIN_UTTERANCE_SECONDS", "0.3"))  # min real speech (filters clicks/coughs)
     STT_THREADS        = int(os.getenv("STT_THREADS", "4"))  # M1 performance cores
+    STT_BEAM_SIZE      = int(os.getenv("STT_BEAM_SIZE", "5"))
 
     # Session
     SESSION_TIMEOUT       = 20    # seconds of silence → back to idle
@@ -671,6 +702,7 @@ class Intent:
     sub_action: str = ""    # e.g., create|read|delete for file_op
     raw: str      = ""
     target_bool: Optional[bool] = None
+    data: Any = None        # action == "command": (Command, match) from the command library
 
 class IntentParser:
     """
@@ -759,6 +791,38 @@ class IntentParser:
 
         return quick_intent
 
+    def rule_parse(self, text: str) -> Intent:
+        """Instant, offline parse: the command library first, then the built-in rules. Never calls an AI."""
+        return self._rule_based(text.strip())
+
+    _MSG_PLATFORM = r'(?P<plat>whatsapp|telegram|discord|imessage|i message|messages|sms)'
+    _LOCK_RE = (r'^lock(?:\s+(?:the|my|this))?(?:\s+(?:screen|mac|macbook|laptop|computer|pc|it))?$'
+                r'|^lock\s+(?:it\s+)?down$|^lock\s+kor$')
+    _SLEEP_RE = (r'^(?:go\s+to\s+sleep|sleep(?:\s+(?:now|mode))?'
+                 r'|(?:sleep|put)(?:\s+(?:the|my|this))?\s+(?:mac|macbook|computer|laptop|system|pc|machine)(?:\s+to\s+sleep)?'
+                 r'|put\s+(?:it|laptop)\s+to\s+sleep|close\s+laptop|laptop\s+ghuma|ghuma)$')
+
+    @classmethod
+    def _parse_message(cls, t_clean: str, text: str) -> Optional[Intent]:
+        """"message rafi on whatsapp saying hi" / "text mom i'll be late" / "send hello to rafi" -> message intent."""
+        plat_tail = rf'(?: (?:on|via|in|using|through|over) {cls._MSG_PLATFORM})?'
+        m = re.match(
+            rf'^(?:send (?:a |an )?(?:message|text|msg|dm) to|message|text|dm|msg|send (?:a |an )?(?P<plat0>whatsapp|telegram|discord|imessage)(?: message)? to)'
+            rf' (?P<contact>[a-z]+)(?: (?P<contact2>[a-z]+))??{plat_tail}'
+            rf'(?: (?:saying|say|that says|that|and say|to say|telling (?:him|her|them)))?(?: (?P<body>.+))?$', t_clean)
+        if not m:
+            m = re.match(rf'^(?:send|say) (?P<body>.+?) to (?P<contact>[a-z]+){plat_tail}$', t_clean)
+        if not m:
+            return None
+        groups = m.groupdict()
+        contact = groups["contact"]
+        if contact in ("me", "it", "this", "that", "a", "the", "my", "to", "file", "files", "editor"):
+            return None
+        plat = (groups.get("plat") or groups.get("plat0") or "").replace("i message", "imessage")
+        plat = "imessage" if plat in ("messages", "sms") else plat
+        return Intent(action="message", platform=plat, contact=contact,
+                      message_body=(groups.get("body") or "").strip(), raw=text)
+
     def _rule_based(self, text: str, _rescue: bool = True) -> Intent:
         t = text.lower().strip()
         t_clean = re.sub(r'[^\w\s]', ' ', t)
@@ -774,6 +838,22 @@ class IntentParser:
         # Strip polite conversational wrappers
         t_clean = re.sub(r'^(?:please|can\s+you|could\s+you|would\s+you)\s+', '', t_clean).strip()
         t_clean = re.sub(r'\s+please$', '', t_clean).strip()
+        n_words = len(t_clean.split())
+
+        # ── Command library (src/commands): whole-phrase matches, so it can't misfire on a question ──
+        if command_registry is not None:
+            hit = command_registry.match(text)
+            if hit:
+                return Intent(action="command", query=hit[0].id, raw=text, data=hit)
+
+        msg_intent = self._parse_message(t_clean, text)
+        if msg_intent is not None:
+            return msg_intent
+
+        if re.search(self._SLEEP_RE, t_clean):
+            return Intent(action="sleep", raw=text)
+        if re.search(self._LOCK_RE, t_clean):
+            return Intent(action="lock", raw=text)
 
         # ── Daily Human Tools & Personal Assistant Suite (checked first) ──
         if re.search(r'\b(?:good\s+morning|morning\s+briefing|daily\s+briefing|brief\s+me|daily\s+brief|morning\s+brief)\b', t_clean):
@@ -844,10 +924,11 @@ class IntentParser:
             return Intent(action="add_todo", query=todo_m.group(1).strip(), raw=text)
         # News: "latest news", "tell me about latest news", "news about cricket"
         news_m = re.search(r'\b(?:news|headlines)\b(?:\s+(?:about|on|for|of)\s+([^,]+))?', t_clean)
-        if news_m and not any(w in t_clean for w in ("search", "google", "browser", "youtube", "facebook", "open")):
+        if news_m and n_words <= 8 and not any(w in t_clean for w in ("search", "google", "browser", "youtube", "facebook", "open")):
             return Intent(action="news", query=(news_m.group(1) or "").strip(), raw=text)
         weather_m = re.search(r'\b(?:weather|temperature|forecast)\b(?:.*?\b(?:in|at|for)\s+([a-z ]+))?', t_clean)
-        if weather_m and not any(w in t_clean for w in ("search", "google", "browser", "youtube", "facebook", "open")):
+        if weather_m and n_words <= 9 and not re.search(r'\btemperature\s+(?:of|for|to|at\s+which)\b|\b(?:body|room|boiling|melting|freezing|cooking|oven|cpu|gpu)\s+temperature\b', t_clean) \
+                and not any(w in t_clean for w in ("search", "google", "browser", "youtube", "facebook", "open")):
             return Intent(action="weather", query=(weather_m.group(1) or "").replace("today", "").replace("now", "").strip(), raw=text)
         if re.search(r'\b(?:disk\s*space|storage\s*(?:left|space|status)?|disk\s*usage|free\s*space)\b', t_clean) and "open" not in t_clean:
             return Intent(action="disk_space", raw=text)
@@ -858,15 +939,15 @@ class IntentParser:
         if re.search(r'\d', t) and re.search(r'(?:\bplus\b|\bminus\b|\btimes\b|multiplied|divided|\bover\b|percent|%|\d\s*[x*/+\-]\s*\d)', t) and \
                 re.search(r'^(?:(?:hey\s+)?aven\s+)?(?:calculate|compute|what\s+is|what\s+s|whats|how\s+much\s+is|\d)', t_clean):
             return Intent(action="calculate", query=t, raw=text)
-        if re.search(r'\b(?:tell\s+me\s+a\s+joke|joke|make\s+me\s+laugh|something\s+funny)\b', t_clean):
+        if n_words <= 6 and re.search(r'\b(?:tell\s+me\s+a\s+joke|joke|make\s+me\s+laugh|something\s+funny)\b', t_clean):
             return Intent(action="joke", raw=text)
-        if re.search(r'\b(?:quote|motivate\s+me|motivation|inspire\s+me)\b', t_clean):
+        if n_words <= 5 and re.search(r'\b(?:quote|motivate\s+me|motivation|inspire\s+me)\b', t_clean):
             return Intent(action="quote", raw=text)
 
         # ── Browser tabs & navigation ────────────────────────
         if re.search(r'^(?:open\s+)?(?:a\s+)?new\s+tab$', t_clean):
             return Intent(action="new_tab", raw=text)
-        if re.search(r'\b(?:reopen|restore|undo\s+close)(?:\s+(?:the\s+)?(?:last\s+)?(?:closed\s+)?tab)?\b', t_clean):
+        if re.search(r'^(?:reopen|restore|undo\s+close)(?:\s+(?:the\s+|my\s+)?(?:last\s+|previous\s+)?(?:closed\s+)?tabs?)?$', t_clean):
             return Intent(action="reopen_tab", raw=text)
         if re.search(r'\b(?:next\s+tab|tab\s+right|switch\s+tab)\b', t_clean):
             return Intent(action="next_tab", raw=text)
@@ -1136,25 +1217,27 @@ class IntentParser:
             return Intent(action="web_search", platform=plat, query=q, raw=text)
 
         # ── 3. Media & Playback ──────────────────────────────
-        if any(w in t_clean for w in ("pause music", "pause song", "stop music", "resume music", "resume song", "pause", "resume", "play pause", "toggle music")):
+        if re.search(r'^(?:pause|resume|unpause|play\s+pause|toggle\s+music|continue\s+playing'
+                     r'|(?:pause|resume|stop|toggle|unpause|continue)(?:\s+(?:the|my|this))?\s+(?:music|song|playback|video|track|audio)'
+                     r'|(?:pause|resume)\s+(?:it|this|that))$', t_clean):
             return Intent(action="media_playpause", raw=text)
-        if any(w in t_clean for w in ("next song", "next track", "skip song", "skip track")):
+        if re.search(r'^(?:next|skip|(?:next|skip)(?:\s+(?:the|this|that))?\s+(?:song|track|one)|play\s+(?:the\s+)?next(?:\s+(?:song|track|one))?)$', t_clean):
             return Intent(action="media_next", raw=text)
-        if any(w in t_clean for w in ("previous song", "previous track", "last song", "prev song")):
+        if re.search(r'^(?:(?:previous|prev|last)\s+(?:song|track)|go\s+back\s+a\s+(?:song|track)|play\s+(?:the\s+)?previous(?:\s+(?:song|track|one))?)$', t_clean):
             return Intent(action="media_prev", raw=text)
         if any(t_clean.startswith(w) for w in ("play ", "put on ", "listen to ")):
             song = re.sub(r'^(?:play|put\s+on|listen\s+to)\s+', '', t_clean).strip()
             return Intent(action="music", query=song, raw=text)
 
         # ── 4. Volume ────────────────────────────────────────
-        if "volume" in t_clean or "sound" in t_clean:
-            if any(w in t_clean for w in ("up", "raise", "increase", "louder", "more")):
+        if n_words <= 6 and re.search(r'\b(?:volume|sound|audio)\b', t_clean):
+            if re.search(r'\b(?:up|raise|increase|louder|more|higher)\b', t_clean):
                 return Intent(action="volume_up", raw=text)
-            if any(w in t_clean for w in ("down", "lower", "decrease", "softer", "less")):
+            if re.search(r'\b(?:down|lower|decrease|softer|less|quieter|reduce)\b', t_clean):
                 return Intent(action="volume_down", raw=text)
-            if "unmute" in t_clean:
+            if re.search(r'\bunmute\b', t_clean):
                 return Intent(action="volume_unmute", raw=text)
-            if "mute" in t_clean:
+            if re.search(r'\bmute\b', t_clean):
                 return Intent(action="volume_mute", raw=text)
         if t_clean in ("louder", "turn it up"):
             return Intent(action="volume_up", raw=text)
@@ -1166,41 +1249,40 @@ class IntentParser:
             return Intent(action="volume_unmute", raw=text)
 
         # ── 5. Brightness ────────────────────────────────────
-        if "brightness" in t_clean or "screen light" in t_clean:
-            if any(w in t_clean for w in ("up", "increase", "more", "brighter")):
+        if n_words <= 6 and re.search(r'\b(?:brightness|screen\s+light)\b', t_clean):
+            if re.search(r'\b(?:up|increase|more|brighter|raise|higher)\b', t_clean):
                 return Intent(action="brightness_up", raw=text)
-            if any(w in t_clean for w in ("down", "decrease", "less", "dim", "dimmer")):
+            if re.search(r'\b(?:down|decrease|less|dim|dimmer|lower|reduce)\b', t_clean):
                 return Intent(action="brightness_down", raw=text)
-        if t_clean in ("brighter", "increase brightness") or "brighter" in t_clean:
+        if n_words <= 5 and re.search(r'\bbrighter\b', t_clean):
             return Intent(action="brightness_up", raw=text)
-        if any(w in t_clean for w in ("dimmer", "decrease brightness", "dim screen", "dim the screen", "dim my screen", "less bright")):
+        if n_words <= 5 and re.search(r'\b(?:dimmer|decrease\s+brightness|dim\s+(?:the\s+|my\s+)?screen|less\s+bright)\b', t_clean):
             return Intent(action="brightness_down", raw=text)
 
         # ── 6. System State ──────────────────────────────────
-        if any(w in t_clean for w in ("take a screenshot", "take screenshot", "screenshot", "screen capture", "capture screen", "capture my screen", "snap screen")):
+        if n_words <= 7 and re.search(r'\b(?:screenshot|screen\s+shot|screen\s+capture|capture\s+(?:my\s+|the\s+)?screen|snap\s+screen)\b', t_clean):
             return Intent(action="screenshot", raw=text)
-        if any(w in t_clean for w in ("battery", "battery level", "battery percentage", "check battery", "how much battery", "battery status")):
+        if re.search(r'^(?:(?:check|what\s+is|what\s+s|whats|how\s+is|how\s+s|show|tell\s+me)\s+(?:the\s+|my\s+)?)?battery(?:\s+(?:level|percentage|percent|status|life|left|charge))?$'
+                     r'|^how\s+much\s+(?:battery|charge)(?:\s+(?:do\s+i\s+have|is)(?:\s+left)?|\s+left)?$'
+                     r'|^(?:is\s+(?:my\s+|the\s+)?(?:mac|laptop|battery)\s+charging|am\s+i\s+charging)$', t_clean):
             return Intent(action="battery", raw=text)
-        if any(w in t_clean for w in ("minimize", "minimize window", "hide window", "hide this window", "minimize this")):
+        if re.search(r'^(?:minimi[sz]e|hide)(?:\s+(?:this|the|current|that|my))?(?:\s+(?:window|app))?$', t_clean) and t_clean != "hide":
             return Intent(action="minimize_window", raw=text)
-        if any(w in t_clean for w in ("maximize", "maximize window", "fullscreen", "make fullscreen", "full screen", "toggle fullscreen")):
+        if re.search(r'^(?:maximi[sz]e|(?:make\s+(?:it\s+|this\s+)?|go\s+|toggle\s+|enter\s+|exit\s+)?full\s*screen)(?:\s+(?:this|the|current|that|my))?(?:\s+(?:window|mode|app))?$', t_clean):
             return Intent(action="fullscreen_window", raw=text)
         if re.search(r'\b(?:show|go\s+to|hide)\s+(?:me\s+)?(?:the\s+|all\s+)?(?:desktop|windows)\b|\bhide\s+all\s+windows\b|\bclear\s+desktop\b', t_clean):
             return Intent(action="show_desktop", raw=text)
         if re.search(r'\b(?:empty|clear|clean|dump)\s+(?:the\s+)?(?:trash|bin)\b', t_clean):
             return Intent(action="empty_trash", raw=text)
-        if any(w in t_clean for w in ("what can you do", "help", "commands", "show commands", "list commands", "voice commands", "all commands")):
+        if t_clean in ("what can you do", "help", "commands", "show commands", "list commands", "voice commands", "all commands"):
             return Intent(action="help", raw=text)
-        if any(w in t_clean for w in ("lock", "lock screen", "lock mac", "lock laptop")):
-            return Intent(action="lock", raw=text)
-        if any(w in t_clean for w in ("sleep", "go to sleep", "put laptop to sleep")):
-            return Intent(action="sleep", raw=text)
-        if any(w in t_clean for w in ("quit", "close aven", "exit aven", "stop aven")):
+        if re.search(r'^(?:quit|exit|bye\s+aven|(?:close|exit|stop|quit|shut\s+down)\s+aven|aven\s+(?:bye|exit|quit))$', t_clean):
             return Intent(action="quit", raw=text)
-        if any(w in t_clean for w in ("what time", "current time", "tell me the time", "time is it", "what s the time", "what is the time")) or t_clean == "time":
+        if re.search(r'^(?:(?:what(?:\s+is|\s+s)?|tell\s+me)\s+(?:the\s+)?(?:current\s+)?time(?:\s+(?:is\s+it|now|right\s+now|please))*'
+                     r'|what\s+time\s+is\s+it(?:\s+(?:now|right\s+now))?|(?:the\s+)?(?:current\s+)?time(?:\s+now)?|whats\s+the\s+time|time\s+is\s+it)$', t_clean):
             return Intent(action="time", raw=text)
-        if any(w in t_clean for w in ("what date", "today s date", "todays date", "what is the date")):
-            return Intent(action="time", raw=text)
+        if re.search(r'^(?:what(?:\s+is|\s+s)?\s+(?:the\s+|today\s+s\s+|todays\s+)?date(?:\s+today)?|what\s+date\s+is\s+it|today\s+s\s+date|todays\s+date)$', t_clean):
+            return Intent(action="date", raw=text)
 
         # ── 7. Screen Reading ────────────────────────────────
         if any(w in t_clean for w in ("what s on my screen", "whats on my screen", "what is on my screen",
@@ -1227,16 +1309,11 @@ class IntentParser:
             return Intent(action="computer_use", query=t_clean, raw=text)
 
         # ── 10. Messaging ────────────────────────────────────
-        if any(w in t_clean for w in ("reply", "respond")):
-            msg = re.sub(r'\b(?:reply|respond)\b', '', t).strip()
-            return Intent(action="reply", message_body=msg, raw=text)
-        if any(t_clean.startswith(w) for w in ("message ", "send message ", "text ")):
-            plat = ""
-            for p in ("whatsapp", "telegram", "discord", "imessage"):
-                if p in t_clean:
-                    plat = p
-                    break
-            return Intent(action="message", platform=plat, raw=text)
+        reply_m = re.match(r'^(?:reply|respond)(?:\s+(?:back|to\s+(?:him|her|them|that|it|the\s+message)))?(?:\s+(?:saying|with|that|say))?(?:\s+(.+))?$', t_clean)
+        if reply_m and not re.search(r'\b(?:e\s?mail|mail|letter|post|comment|tweet|review)\b', t_clean):
+            return Intent(action="reply", message_body=(reply_m.group(1) or "").strip(), raw=text)
+        if t_clean in ("message", "send message", "send a message", "text", "send a text"):
+            return Intent(action="message", raw=text)
 
         # ── 11. Files (with full path & content extraction) ──
         t_file = re.sub(
@@ -1264,6 +1341,13 @@ class IntentParser:
         if del_f:
             fp = del_f.group(1).strip().strip("'\"")
             return Intent(action="file_op", sub_action="delete", file_path=fp, query=fp, raw=text)
+
+        move_f = re.search(r'^(move|copy|duplicate|rename)\s+(?:the\s+)?(?:file\s+|folder\s+)?(?:called\s+|named\s+)?(.+?)\s+(?:to|into|as)\s+(?:the\s+|my\s+)?(.+)$',
+                           t_file, flags=re.IGNORECASE)
+        if move_f and (re.search(r'\b(?:file|folder)\b', t_file, flags=re.IGNORECASE) or "." in move_f.group(2)):
+            verb = move_f.group(1).lower()
+            return Intent(action="file_op", sub_action="copy" if verb in ("copy", "duplicate") else "move",
+                          file_path=move_f.group(2).strip().strip("'\""), query=move_f.group(3).strip().strip("'\""), raw=text)
 
         list_f = re.search(r'^(?:list|show)\s+(?:all\s+)?(?:the\s+)?(?:files|directory|folder)(?:\s+(?:in|on|inside|at|of)\s+(.+))?$', t_clean)
         if list_f:
@@ -1298,7 +1382,10 @@ class IntentParser:
         # ── 13. Fuzzy rescue: STT garbles short commands ("open vs code" → "open b code",
         # "leave discord voice" → "leaf spot boys"). Snap to the closest known command
         # when it's clearly intended, then re-parse the canonical text.
-        if _rescue and fuzz and 1 <= len(t_clean.split()) <= 5:
+        # Never applied to questions or sentences: "what is a lithium battery" is not the battery command.
+        _is_question = bool(re.match(r'^(?:what|who|whom|whose|why|how|when|where|which|explain|describe|tell|is|are|was|were|am|can|could|'
+                                     r'should|would|will|do|does|did|i|my|write|give|help|make|create|find|show)\b', t_clean))
+        if _rescue and fuzz and 1 <= n_words <= 5 and not _is_question:
             best, score = "", 0
             for canon in (
                 "leave discord voice", "join discord voice", "cut discord call", "cut call",
@@ -1313,6 +1400,8 @@ class IntentParser:
                 "sleep my laptop", "minimize",
             ):
                 s = fuzz.token_set_ratio(t_clean, canon)
+                if len(canon.split()) == 1 and n_words > 2:
+                    s = min(s, fuzz.ratio(t_clean, canon))   # one-word commands must be most of what was said
                 if s > score:
                     best, score = canon, s
             if score >= 80:
@@ -1419,22 +1508,26 @@ Speak as a confident, caring AI with actual personality — warm, witty and shar
 
     @staticmethod
     def _fallback(prompt: str) -> str:
-        p = prompt.lower().strip()
-        if any(w in p for w in ("hello", "hi", "hey", "what's up", "good morning", "good evening", "good afternoon")):
+        """Basic mode (no AI brain): answer what can be answered without one."""
+        p = re.sub(r"[^a-z0-9' ]", " ", prompt.lower()).strip()
+        words = set(p.split())
+        if words & {"hello", "hi", "hey", "greetings"} and len(words) <= 4:
             return "Hey Boss! All systems online and ready. What can I do for you?"
         if "how are you" in p:
-            return "Running smoothly at peak efficiency, Boss. How are you doing?"
-        if any(w in p for w in ("who are you", "what is your name")):
-            return "I am Aven, your personal AI desktop assistant."
-        if any(w in p for w in ("what can you do", "help", "commands")):
-            return "I can open apps like VS Code and Chrome, open websites like YouTube, search Google, control volume and brightness, run terminal commands, and manage files. Just tell me what you need, Boss."
-        if any(w in p for w in ("thank", "thanks")):
+            return "Running smoothly, Boss. How are you doing?"
+        if "who are you" in p or "your name" in p:
+            return "I am Aven, your personal assistant for the Mac."
+        if words & {"thank", "thanks"}:
             return "Always at your service, Boss."
-        if "time" in p:
-            return datetime.now().strftime("It's %I:%M %p, Boss.")
-        if "date" in p:
-            return datetime.now().strftime("Today is %A, %B %d, %Y, Boss.")
-        return "Sorry Boss, I didn't catch that. Say 'help' for my built-in commands, or add an LLM API key in the env file for smart answers."
+        try:  # "who is / what is / tell me about X" -> a two-sentence Wikipedia summary
+            from src.commands.knowledge import answer_question
+            answer = answer_question(p)
+            if answer:
+                return answer
+        except Exception:
+            logger.debug("Wikipedia fallback failed", exc_info=True)
+        return ("I can't answer that without an AI brain, Boss. Add a free API key or download an offline brain in "
+                "Settings, under AI Brain. Say help to hear what I can do without one.")
 
 
 # ══════════════════════════════════════════════════════════════
@@ -1858,9 +1951,13 @@ class VoiceEngine:
                     audio_np,
                     task="transcribe",
                     language=None if self._whisper_name.endswith(".en") else "en",
-                    beam_size=1,          # greedy: single decode pass — beam 5 + temp retries caused 8-17s STT
-                    temperature=0.0,      # no temperature fallback retries (each retry = full re-decode)
-                    vad_filter=True,      # trim silence/noise from captures before decoding (~2x on long clips)
+                    # Beam search is what makes accented / unclear speech come out right. Measured on an
+                    # M1: base.en 0.78s greedy vs 0.85s beam 5 per command; small.en needs 2.4s+ either way.
+                    beam_size=Config.STT_BEAM_SIZE,
+                    temperature=(0.0, 0.4),   # one retry, only when the first pass comes out as garbage
+                    # The mic loop already cut the phrase out with Silero; a second VAD pass only pays
+                    # off on long captures (it trims the silence inside them)
+                    vad_filter=dur > 6.0,
                     condition_on_previous_text=False,
                     without_timestamps=True,
                     no_speech_threshold=0.6,
@@ -2069,6 +2166,18 @@ class VoiceEngine:
 
         threading.Thread(target=_run, daemon=True).start()
         return True
+
+    def stop_speaking(self) -> bool:
+        """Cut the current sentence short ("stop", "never mind")."""
+        self._tts_gen += 1          # a sentence still being synthesised won't start
+        proc = self._tts_proc
+        if proc and proc.poll() is None:
+            try:
+                proc.terminate()
+                return True
+            except Exception:
+                pass
+        return False
 
     def chime(self):
         """Instant "I'm listening / done" sound — no speech delay, mic back on in 0.3s."""
@@ -2704,15 +2813,18 @@ class SystemControl:
 
     @staticmethod
     def lock_screen() -> bool:
+        """Lock with Ctrl+Cmd+Q; without Mac Control permission the display is put to sleep instead."""
         try:
-            subprocess.run(
-                ["/System/Library/CoreServices/Menu Extras/User.menu/Contents/Resources/CGSession", "-suspend"],
-                check=False, timeout=5
-            )
+            from src.commands.system import lock_screen as _lock
+            _lock()
             return True
         except Exception as e:
             logger.error(f"Lock error: {e}")
-            return False
+            try:
+                subprocess.run(["pmset", "displaysleepnow"], check=False, timeout=5)
+                return True
+            except Exception:
+                return False
 
     @staticmethod
     def sleep_system() -> bool:
@@ -3548,11 +3660,18 @@ class SystemControl:
                 if c in ('bdt', 'taka'): return 'BDT'
                 return c.upper()
             cur1, cur2 = norm_c(c1), norm_c(c2)
+            try:
+                from src.commands.knowledge import live_rate
+                rate = live_rate(cur1, cur2)
+            except Exception:
+                rate = None
+            if rate:
+                return f"{val:g} {cur1} is {val * rate:,.2f} {cur2} at today's rate, Boss."
             usd_rates = {'USD': 1.0, 'EUR': 0.92, 'GBP': 0.79, 'INR': 86.5, 'BDT': 121.0}
             if cur1 in usd_rates and cur2 in usd_rates:
                 val_in_usd = val / usd_rates[cur1]
                 res = val_in_usd * usd_rates[cur2]
-                return f"{val:g} {cur1} is approximately {res:.2f} {cur2}, Boss."
+                return f"{val:g} {cur1} is roughly {res:.2f} {cur2}, Boss. I'm offline, so that rate may be out of date."
 
         return "Please specify a conversion, like '100 USD to INR' or '25 celsius to fahrenheit', Boss."
 
@@ -4093,7 +4212,15 @@ def _clean_reminder_phrase(text: str) -> str:
     return re.sub(r'\s+', ' ', text).strip(' ,.')
 
 
-def _parse_reminder_message(text: str) -> Tuple[int, str, str]:
+_REMINDER_NUMBERS = {
+    "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
+    "nine": 9, "ten": 10, "twelve": 12, "fifteen": 15, "twenty": 20, "twenty five": 25, "thirty": 30,
+    "forty": 40, "forty five": 45, "fifty": 50, "sixty": 60, "ninety": 90, "a couple of": 2, "a few": 3,
+}
+_REMINDER_UNIT = r'(?:hours?|hrs?|minutes?|mins?|seconds?|secs?)'
+
+
+def _parse_reminder_message(text: str) -> Tuple[float, str, str]:
     """Parse reminder phrasing → (delay_minutes, message, at_time)."""
     at_match = re.search(r'\bat\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?', text, re.IGNORECASE)
     if at_match:
@@ -4106,19 +4233,113 @@ def _parse_reminder_message(text: str) -> Tuple[int, str, str]:
         stripped = re.sub(r'\bat\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?', '', text, flags=re.IGNORECASE)
         return 0, _clean_reminder_phrase(stripped), f"{hour}:{minute:02d}"
 
-    minutes = 5
-    time_match = re.search(r'(\d+)\s*(?:minute|min|m\b)', text, re.IGNORECASE)
-    hour_match = re.search(r'(\d+)\s*(?:hour|hr|h\b)', text, re.IGNORECASE)
-    if time_match:
-        minutes = int(time_match.group(1))
-    elif hour_match:
-        minutes = int(hour_match.group(1)) * 60
+    low = text.lower()
+    low = re.sub(r'\ban?\s+hour\s+and\s+a\s+half\b', '90 minutes', low)
+    low = re.sub(r'\bhalf\s+an?\s+hour\b', '30 minutes', low)
+    for word in sorted(_REMINDER_NUMBERS, key=len, reverse=True):
+        low = re.sub(rf'\b{word}\s+(?={_REMINDER_UNIT}\b)', f'{_REMINDER_NUMBERS[word]} ', low)
 
-    cleaned = re.sub(r'(?:remind me |in )?\d+\s*(?:minute|min|hour|hr|m|h)\w*\s*(?:to |about )?', '', text, flags=re.IGNORECASE)
-    return minutes, _clean_reminder_phrase(cleaned) or _clean_reminder_phrase(text), ""
+    hour_match = re.search(r'(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h\b)', low)
+    min_match = re.search(r'(\d+)\s*(?:minutes?|mins?|m\b)', low)
+    sec_match = re.search(r'(\d+)\s*(?:seconds?|secs?)\b', low)
+    total = 0.0
+    if hour_match:
+        total += float(hour_match.group(1)) * 60
+    if min_match:
+        total += int(min_match.group(1))
+    if sec_match:
+        total += int(sec_match.group(1)) / 60
+    minutes = total or 5
+    if float(minutes).is_integer():
+        minutes = int(minutes)
+
+    cleaned = re.sub(r'(?:remind me |in |after )?\d+(?:\.\d+)?\s*(?:hours?|hrs?|minutes?|mins?|seconds?|secs?|m\b|h\b)\s*(?:and\s+)?(?:to |about )?', '', low)
+    return minutes, _clean_reminder_phrase(cleaned) or _clean_reminder_phrase(low), ""
+
+
+def _reminder_when(text: str, now: Optional[datetime] = None) -> Tuple[datetime, str]:
+    """When a spoken reminder should fire, and its message. Understands "in 30 seconds", "in an hour",
+    "at 9 pm", "tomorrow", "tomorrow at 8", "this evening"."""
+    from datetime import timedelta
+    now = now or datetime.now()
+    tomorrow = bool(re.search(r'\btomorrow\b', text, re.IGNORECASE))
+    part = re.search(r'\b(morning|afternoon|evening|tonight|night)\b', text, re.IGNORECASE)
+    part_name = part.group(1).lower() if part else ""
+    body = re.sub(r'\b(?:(?:tomorrow|today|this|in the)\s+)?(?:morning|afternoon|evening|night)\b|\b(?:tomorrow|today|tonight)\b',
+                  ' ', text, flags=re.IGNORECASE)
+    minutes, message, at_time = _parse_reminder_message(body)
+    has_duration = bool(re.search(rf'\d\s*{_REMINDER_UNIT}\b|\b(?:an?|half|one|two|three|four|five|ten|fifteen|twenty|thirty)\s+{_REMINDER_UNIT}\b',
+                                  body, re.IGNORECASE))
+    if at_time:
+        hour, minute = (int(x) for x in at_time.split(":"))
+        explicit = bool(re.search(r'\bat\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)', body, re.IGNORECASE))
+        if not explicit and hour < 12 and part_name in ("afternoon", "evening", "tonight", "night"):
+            hour += 12
+        target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if tomorrow:
+            target += timedelta(days=1)
+        elif target <= now:
+            # "at 7" said at 3 pm means 7 this evening, not 7 tomorrow morning
+            target += timedelta(hours=12) if not explicit and hour < 12 and target + timedelta(hours=12) > now else timedelta(days=1)
+        return target, message
+    if (tomorrow or part_name) and not has_duration:
+        hour = {"morning": 9, "afternoon": 14, "evening": 18, "tonight": 21, "night": 21}.get(part_name, 9)
+        target = now.replace(hour=hour, minute=0, second=0, microsecond=0)
+        if tomorrow or target <= now:
+            target += timedelta(days=1)
+        return target, message
+    return now + timedelta(minutes=minutes), message
+
+
+class _CaptureVoice:
+    """Stands in for the voice while a command runs silently: collects what would have been said.
+
+    Questions (speak_sync) still go to the real voice, and anything said after the run has
+    ended (a background task finishing) is spoken normally.
+    """
+
+    def __init__(self, real):
+        self._real = real
+        self._lines: List[str] = []
+        self._open = True
+
+    def speak(self, text: str, force: bool = False) -> bool:
+        if self._open:
+            if text and text.strip():
+                self._lines.append(text.strip())
+            return True
+        return self._real.speak(text, force=force) if self._real else False
+
+    def chime(self):
+        if not self._open and self._real:
+            self._real.chime()
+
+    def close(self):
+        self._open = False
+
+    def text(self) -> str:
+        return " ".join(self._lines)
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
 
 
 class CommandProcessor:
+    # Said on its own, any of these stops whatever Aven is saying or doing
+    STOP_PHRASES = frozenset([
+        "stop", "stop it", "stop that", "cancel", "cancel that", "cancel it", "never mind", "nevermind",
+        "forget it", "abort", "stop talking", "be quiet", "enough", "that is enough", "shush", "hush",
+        "stop everything", "stop the task", "cancel the task",
+    ])
+    # Commands whose own text may contain "then" / "and": never split these into steps
+    _NO_SPLIT_ACTIONS = frozenset(["message", "reply", "reminder", "add_note", "add_todo", "remember_fact",
+                                   "desktop_memo", "shell", "file_op", "schedule"])
+    _NO_SPLIT_COMMANDS = ("routine.create", "routine.add_step", "schedule.", "keys.type", "fun.say",
+                          "apps.notes_create", "apps.reminders_add", "apps.calendar_add", "apps.mail_compose",
+                          "chance.choose", "know.translate")
+    # A bare "and" separates steps only when the whole phrase is one of these (or nothing at all)
+    _AND_SPLIT_ACTIONS = frozenset(["chat", "open_app", "close_window", "quit_app"])
+
     def __init__(
         self,
         contacts: ContactManager,
@@ -4159,6 +4380,11 @@ class CommandProcessor:
         self.files           = file_manager
         self.web             = web_agent
         self.scheduler       = scheduler
+        # Agentic engine (set by Jarvis once the tools exist)
+        self.agent           = None
+        self.agent_async     = False      # True: long agent runs happen off the listening thread
+        self._exec_lock      = threading.RLock()
+        self._agent_thread   = None
 
     def on_confirmation_audio(self, audio: bytes):
         self.confirm_queue.put(audio)
@@ -4190,29 +4416,254 @@ class CommandProcessor:
     # ── Main Process ─────────────────────────────────────────
 
     def process(self, raw_text: str):
+        """One spoken command: an instant rule/command match, a chain of them, or a job for the agent."""
         if not raw_text:
             return
-
-        cmd = raw_text.lower().strip()
         # Strip wake word echoes
-        cmd = re.sub(r'^(?:yes sir|i am here|ok boss|hello boss)\b[\s,.:]*', '', cmd).strip()
+        cmd = re.sub(r'^(?:yes sir|i am here|ok boss|hello boss)\b[\s,.:]*', '', raw_text.strip(), flags=re.IGNORECASE).strip()
         if not cmd:
             return
 
         self.gui.log_message(cmd, "USER")
         logger.info(f"💬 Processing: {cmd}")
-
-        # Parse intent via LLM or rule engine
         self.gui.set_status("THINKING", "#FFFF00")
-        intent = self.intent_parser.parse(cmd)
-        self._dispatch(intent, raw_text)
+        with self._exec_lock:
+            handled = self._run_rules(cmd)
+        if not handled:
+            self._think(cmd)
+
+    def execute(self, text: str, allow_agent: bool = True) -> str:
+        """Run a command silently and return what Aven would have said.
+
+        Used by routines, scheduled tasks, typed commands and the agent's run_command tool.
+        Returns "" when nothing matched and the agent wasn't allowed (or isn't available).
+        """
+        text = (text or "").strip()
+        if not text:
+            return ""
+        with self._exec_lock:
+            real = self.voice
+            capture = _CaptureVoice(real)
+            self.voice = capture
+            try:
+                if not self._run_rules(text) and allow_agent:
+                    self._think(text, wait=True)
+            finally:
+                self.voice = real
+                capture.close()
+        return capture.text()
+
+    def can_run(self, text: str) -> bool:
+        """True when `text` is something Aven can carry out (not just chat about)."""
+        if self.intent_parser.rule_parse(text).action != "chat" or self._chain(text, None):
+            return True
+        return bool(self.agent and self.agent.available)
+
+    def _normalized(self, text: str) -> str:
+        if command_registry is not None:
+            return command_registry.normalize(text)
+        return re.sub(r'[^a-z0-9 ]', ' ', text.lower()).strip()
+
+    def _run_rules(self, cmd: str) -> bool:
+        """Carry out `cmd` if the offline rules understand it (alone or as a chain). False = needs thinking."""
+        if self._normalized(cmd) in self.STOP_PHRASES:
+            self._stop_everything()
+            return True
+        intent = self.intent_parser.rule_parse(cmd)
+        steps = self._chain(cmd, intent)
+        if steps:
+            logger.info(f"🔗 Chain of {len(steps)} steps: {' → '.join(steps)}")
+            for step in steps:
+                self._dispatch(self.intent_parser.rule_parse(step), step)
+                time.sleep(0.35)        # let an app that was just opened come to the front
+            self._note_command(cmd, intent)
+            return True
+        if intent.action == "chat":
+            return False
+        if (intent.action == "command" and intent.query.startswith("talk.") and intent.query != "talk.capabilities"
+                and self.agent is not None and self.agent.available and not self.agent.busy):
+            return False     # small talk goes to the AI brain when there is one; the canned reply is for basic mode
+        self._note_command(cmd, intent)
+        self._dispatch(intent, cmd)
+        return True
+
+    def _note_command(self, cmd: str, intent: Intent):
+        """Remember the last command so "do that again" can repeat it."""
+        if command_registry is None or (intent.action == "command" and intent.query in ("routine.again", "fun.repeat_last")):
+            return
+        command_registry.STATE["last_command"] = cmd
+
+    def _no_split(self, intent: Optional[Intent]) -> bool:
+        if intent is None:
+            return False
+        if intent.action == "command":
+            return intent.query.startswith(self._NO_SPLIT_COMMANDS)
+        return intent.action in self._NO_SPLIT_ACTIONS
+
+    def _chain(self, cmd: str, intent: Optional[Intent]) -> List[str]:
+        """Split "open safari and then take a screenshot" into steps, if every step is a known command.
+
+        "then / and then / after that" separates steps. A bare "and" does only when the whole
+        phrase isn't already one command ("search for salt and pepper" stays one search).
+        """
+        if command_registry is None or self._no_split(intent):
+            return []
+        parts = command_registry.split_steps(cmd)
+        # "open safari and notes" parses as a browser search for "notes"; it is two apps when the
+        # second half is itself an app or command (but "open youtube and play X" stays a YouTube search)
+        search_whole = not parts and intent is not None and intent.action in ("web_search", "youtube_search", "facebook_search")
+        if not parts and (intent is None or intent.action in self._AND_SPLIT_ACTIONS or search_whole):
+            parts = [p.strip(" ,.") for p in re.split(r'\s+and\s+|\s*,\s+', cmd) if p.strip(" ,.")]
+        if not 2 <= len(parts) <= 8:
+            return []
+        steps: List[str] = []
+        verb = ""
+        for index, part in enumerate(parts):
+            parsed = self.intent_parser.rule_parse(part)
+            if search_whole and index and parsed.action not in ("open_app", "command"):
+                return []
+            if parsed.action == "chat" and verb and not search_whole:
+                # "open chrome and safari": the second half borrows the first half's verb
+                borrowed = f"{verb} {part}"
+                if self.intent_parser.rule_parse(borrowed).action != "chat":
+                    part, parsed = borrowed, self.intent_parser.rule_parse(borrowed)
+            if parsed.action == "chat":
+                return []
+            steps.append(part)
+            first = part.split()[0].lower() if part.split() else ""
+            verb = first if first in ("open", "close", "quit", "launch", "start", "mute", "unmute") else ""
+        return steps
+
+    def _stop_everything(self):
+        """"Stop" / "never mind": silence speech and cancel anything still running."""
+        logger.info("🛑 Stop requested")
+        stopped = False
+        real_voice = getattr(self.voice, "_real", self.voice)
+        if hasattr(real_voice, "stop_speaking"):
+            stopped = real_voice.stop_speaking() or stopped
+        if self.agent is not None and self.agent.cancel():
+            stopped = True
+        if self.cua is not None and getattr(self.cua, "is_running", False):
+            try:
+                self.cua.cancel()
+                stopped = True
+            except Exception:
+                pass
+        if self.shell is not None:
+            try:
+                self.shell.kill_running()
+            except Exception:
+                pass
+        self.voice.chime()
+        self.gui.log_message("Stopped." if stopped else "Nothing to stop.", "JARVIS")
+        self.gui.set_status("IDLE", "#00FFFF")
+
+    # ── Agent hand-off ───────────────────────────────────────
+
+    def _think(self, cmd: str, wait: bool = False):
+        """No rule matched: let the agent plan and act, or (basic mode) give the best offline answer."""
+        intent = Intent(action="chat", query=cmd, raw=cmd)
+        if self.agent is None or not self.agent.available:
+            self._handle_chat(cmd, intent)
+            return
+        if self.agent.busy:
+            self.voice.speak("I'm still working on your last request, Boss. Say stop to cancel it.")
+            return
+        if wait or not self.agent_async:
+            self._agent_turn(cmd)
+            return
+        self._agent_thread = threading.Thread(target=self._agent_turn, args=(cmd,), name="agent", daemon=True)
+        self._agent_thread.start()
+
+    def _agent_turn(self, cmd: str):
+        voice = self.voice          # the voice in use when the request was made (real, or a capture)
+        self.gui.set_status("THINKING", "#FFFF00")
+        preface = ""
+        skill = agent_skills.match_trigger(cmd) if agent_skills else None
+        if skill is not None:
+            logger.info(f"🧩 Skill: {skill.name}")
+            preface = f"This request matches your skill '{skill.name}'. Follow its steps:\n{skill.body}"
+        history = self.ai.memory.get_messages(max_turns=4) if self.ai is not None else []
+        result = self.agent.run(cmd, history=history, preface=preface)
+        if not result.text:
+            # The brain didn't answer (offline, out of quota): fall back to the best offline reply
+            reply = AIEngine._fallback(cmd)
+        else:
+            reply = result.text
+            if self.ai is not None:
+                self.ai.memory.add("user", cmd)
+                self.ai.memory.add("assistant", reply)
+            if agent_workspace is not None:
+                try:
+                    agent_workspace.log_turn(cmd, reply, result.tools_used)
+                except Exception:
+                    logger.debug("agent log failed", exc_info=True)
+        self.gui.log_message(reply, "JARVIS")
+        self.gui.set_status("SPEAKING", "#FF00FF")
+        voice.speak(reply)
+        self.gui.set_status("IDLE", "#00FFFF")
+
+    def _captured(self, action) -> str:
+        """Run a handler that speaks, and return its words instead (for agent tools)."""
+        with self._exec_lock:
+            real = self.voice
+            capture = _CaptureVoice(real)
+            self.voice = capture
+            try:
+                action()
+            finally:
+                self.voice = real
+                capture.close()
+        return capture.text()
+
+    def send_message(self, contact: str, text: str, platform: str = "") -> str:
+        """Agent tool: send a message through the normal confirm-then-send flow."""
+        if not contact or not text:
+            return "Both a contact and a message are needed."
+        intent = Intent(action="message", platform=platform.lower().strip(), contact=contact, message_body=text)
+        return self._captured(lambda: self._handle_message(intent)) or "Nothing was sent."
+
+    def ask_user(self, question: str) -> str:
+        """Agent tool: ask aloud and return the spoken answer ("" when nothing was heard)."""
+        if not question:
+            return ""
+        self.voice.speak_sync(question)
+        return self._listen_confirm(timeout=12)
+
+    def legacy_command_help(self, words: List[str]) -> List[str]:
+        """Rows of the hand-written command guide that mention any of `words` (for the agent's find_commands)."""
+        try:
+            guide = app_config.resource_path("assets/VOICE_COMMANDS.md").read_text(encoding="utf-8")
+        except OSError:
+            return []
+        guide = guide.split("<!-- command-library -->")[0]
+        rows = []
+        for line in guide.splitlines():
+            if not line.startswith("| `"):
+                continue
+            low = line.lower()
+            if any(w in low for w in words):
+                cells = [c.strip() for c in line.strip("|").split("|")]
+                phrase = re.search(r"`([^`]+)`", cells[0])
+                if phrase and len(cells) > 1:
+                    rows.append(f'"{phrase.group(1)}" — {re.sub(r"[`*]", "", cells[1])}')
+        return rows
 
     # ── Intent Dispatch ──────────────────────────────────────
 
     def _dispatch(self, intent: Intent, raw: str):
         a = intent.action
 
-        if a == "message":
+        if a == "command" and intent.data:
+            command, match = intent.data
+            reply = command.run(CommandContext(text=raw, services=self, state=command_registry.STATE), match)
+            if command.id != "fun.repeat_last":
+                command_registry.STATE["last_reply"] = reply
+            self.gui.log_message(reply, "JARVIS")
+            self.voice.speak(reply)
+        elif a == "date":
+            self.voice.speak(datetime.now().strftime("Today is %A, %B %d, %Y, Boss."))
+        elif a == "message":
             self._handle_message(intent)
         elif a == "reply":
             self._handle_reply(intent)
@@ -4251,7 +4702,10 @@ class CommandProcessor:
             self.sys.empty_trash()
             self.voice.speak("Trash emptied, Boss.")
         elif a == "help":
-            self.voice.speak("I can open or quit any app, close windows, control volume and brightness, play or skip songs, take screenshots, check battery, browse the web, and run terminal commands, Boss.")
+            total = (len(command_registry.REGISTRY) if command_registry else 0) + 80
+            self.voice.speak(f"I know over {total} commands, Boss: apps and windows, volume, Wi-Fi and Bluetooth, files, calendar, mail, "
+                             "music, timers, reminders, maths, conversions, weather and the web. You can chain them with then, "
+                             "save them as routines, and with an AI brain I can plan multi-step tasks. The full list is in Settings, under Commands.")
         elif a == "music":
             self._handle_music(intent)
         elif a == "volume_up":
@@ -4893,7 +5347,17 @@ class CommandProcessor:
                 self.voice.speak(result.message)
 
         elif sub in ("move", "copy"):
-            self.voice.speak(f"I need source and destination for {sub}, Boss.")
+            source, destination = path, query
+            if not source or not destination or source == destination:
+                self.voice.speak(f"Tell me what to {sub} and where, Boss. For example, {sub} file notes.txt to documents.")
+            else:
+                dest_resolved = self.files._resolve_path(destination)
+                if os.path.isdir(dest_resolved):       # "to documents" means into that folder
+                    destination = os.path.join(dest_resolved, os.path.basename(self.files._resolve_path(source)))
+                result = self.files.move_file(source, destination) if sub == "move" else self.files.copy_file(source, destination)
+                msg = self.files.summarize_for_voice(result)
+                self.gui.log_message(msg, "JARVIS")
+                self.voice.speak(msg)
 
         else:
             # Try to figure it out from query
@@ -5019,19 +5483,21 @@ class CommandProcessor:
             self.voice.speak("What should I remind you about, Boss?")
             return
 
-        # Try to extract time from the query
-        minutes, clean_msg, at_time = _parse_reminder_message(message)
+        now = datetime.now()
+        target, clean_msg = _reminder_when(message, now)
+        clean_msg = clean_msg or "your reminder"
+        seconds = max((target - now).total_seconds(), 5)
+        self.scheduler.create_reminder(clean_msg, minutes=seconds / 60)
 
-        if at_time:
-            task = self.scheduler.create_reminder(clean_msg, at_time=at_time)
-            target_time = datetime.fromtimestamp(task.next_run).strftime("%I:%M %p")
-            self.voice.speak(f"Got it, Boss. I'll remind you at {target_time}.")
-            self.gui.log_message(f"⏰ Reminder set: {clean_msg} at {target_time}", "SYS")
-            return
-
-        task = self.scheduler.create_reminder(clean_msg, minutes=minutes)
-        self.voice.speak(f"Got it, Boss. Reminder set for {minutes} minutes: {clean_msg}")
-        self.gui.log_message(f"⏰ Reminder: '{clean_msg}' in {minutes}m", "SYS")
+        if seconds < 90:
+            when = f"in {int(round(seconds))} seconds"
+        elif seconds < 3600 and target.second:
+            when = f"in {int(round(seconds / 60))} minutes"
+        else:
+            day = "" if target.date() == now.date() else (" tomorrow" if (target.date() - now.date()).days == 1 else target.strftime(" on %A"))
+            when = f"at {target.strftime('%I:%M %p').lstrip('0')}{day}"
+        self.voice.speak(f"Got it, Boss. I'll remind you {when}: {clean_msg}.")
+        self.gui.log_message(f"⏰ Reminder set: {clean_msg} — {when}", "SYS")
 
     def _handle_schedule(self, intent: Intent):
         if not self.scheduler:
@@ -5202,6 +5668,27 @@ class Jarvis:
             scheduler=self.scheduler,
         )
 
+        # ── Agentic engine: think → use a tool → look at the result → repeat ──
+        self.agent = None
+        self.heartbeat = None
+        if AgentLoop and build_tools and get_llm:
+            try:
+                self.agent = AgentLoop(
+                    get_llm(), build_tools(self.processor),
+                    profile=lambda: self.processor.daily.memory.summary(),
+                    on_event=self._on_agent_event,
+                )
+                self.processor.agent = self.agent
+                self.processor.agent_async = True
+                self.heartbeat = Heartbeat(self.agent, speak=self._speak_proactive, is_quiet=self.monitor.is_dnd)
+                self.processor.heartbeat = self.heartbeat
+                logger.info(f"🤖 Agent engine: ONLINE ({len(self.agent.tools)} tools, "
+                            f"{len(agent_skills.load())} skills, brain {'ready' if self.agent.available else 'not set up'})")
+            except Exception as e:
+                logger.warning(f"Agent engine disabled: {e}", exc_info=True)
+        if self.scheduler:
+            self.scheduler.register_handler("command", self._on_scheduled_command)
+
         self.main_queue   = queue.Queue()
         self.active_mode  = False
         self.active_since = 0.0
@@ -5306,6 +5793,34 @@ class Jarvis:
         if llm is not None and hasattr(llm, "shutdown"):
             llm.shutdown()  # never leave the offline brain running after Aven quits
 
+    def _on_agent_event(self, kind: str, text: str):
+        """The agent is using a tool: show it in the panel and the logs."""
+        self.gui.set_status("WORKING", "#FF9900")
+        self.gui.log_message(f"🛠 {text}", "SYS")
+
+    def _speak_proactive(self, text: str):
+        """Something Aven says unprompted (heartbeat, scheduled task)."""
+        self.gui.log_message(text, "JARVIS")
+        self.voice.speak(text, force=True)
+
+    def _on_scheduled_command(self, data: dict):
+        """A scheduled command is due: carry it out and say the result."""
+        text = (data or {}).get("text", "")
+        if not text:
+            return
+        logger.info(f"⏰ Scheduled command: {text}")
+        self.gui.log_message(f"⏰ Scheduled: {text}", "SYS")
+
+        def run():
+            try:
+                reply = self.processor.execute(text)
+            except Exception as e:
+                logger.error(f"Scheduled command failed: {e}", exc_info=True)
+                reply = f"Your scheduled task, {text}, failed."
+            self._speak_proactive(reply or f"I couldn't carry out your scheduled task: {text}.")
+        # Off the scheduler thread, so one long task never delays other reminders
+        threading.Thread(target=run, name="scheduled-command", daemon=True).start()
+
     def _on_reminder(self, data: dict):
         """Callback when a scheduled reminder fires."""
         msg = data.get("message", "You have a reminder, Boss.")
@@ -5328,6 +5843,8 @@ class Jarvis:
         self.proactive.start()
         if self.scheduler:
             self.scheduler.start()
+        if self.heartbeat:
+            self.heartbeat.start()
         self.voice.start_listening(
             main_callback=self.main_queue.put,
             confirmation_callback=self.processor.on_confirmation_audio,
@@ -5337,7 +5854,7 @@ class Jarvis:
         threading.Thread(target=self._main_loop, daemon=True, name="main_loop").start()
 
     def activate(self):
-        """Global shortcut: listen for the next command without needing "Hey Aven"."""
+        """Global shortcut: wake Aven without needing "Hey Aven"."""
         if not self._mic_on:
             self._on_mic_toggle(True)
         self.active_mode = True
@@ -5349,15 +5866,14 @@ class Jarvis:
         while True:
             try:
                 try:
-                    audio = self.main_queue.get(timeout=1)
+                    audio = self.main_queue.get(timeout=0.25)
                 except queue.Empty:
                     # User paused after a half command and never continued → run what we have
-                    if self._pending_text and (time.time() - self._pending_time) > 1.5:
+                    if self._pending_text and (time.time() - self._pending_time) > 1.2:
                         pending, self._pending_text = self._pending_text, ""
                         self._handle_text(pending)
-                    if self.active_mode and (time.time() - self.active_since) > 8.0:
-                        self.active_mode = False
-                        self.gui.set_status("IDLE")
+                    if self.active_mode and not self._awake():
+                        self.gui.set_status("IDLE")     # the conversation went quiet: "Hey Aven" is needed again
                     continue
 
                 # ── Mic off → drop audio silently ─────────────
@@ -5368,28 +5884,33 @@ class Jarvis:
 
                 # ── Voice lock first: don't spend STT time on stranger voices ──
                 if not self.voice.is_boss(audio):
-                    self.gui.set_status("LISTENING" if self.active_mode else "IDLE")
+                    self.gui.set_status("LISTENING" if self._awake() else "IDLE")
                     continue
 
                 # ── Too quiet → distant voices / TV, skip before speech-to-text ──
                 level = self.voice.speech_level(audio)
                 self.voice.last_level = level
-                listening_for_command = self.active_mode and (time.time() - self.active_since) <= 8.0
+                # Right after the wake word even a quiet phrase is a command; later in a
+                # conversation the loudness check is back, so a distant TV can't give orders
+                awake = self._awake()
+                listening_for_command = awake and (time.time() - self.active_since) <= Config.WAKE_ONLY_SECONDS
                 if level < Config.MIN_SPEECH_LEVEL and not listening_for_command:
                     logger.info(f"🔈 Too quiet — skipped background sound (volume {level} < {Config.MIN_SPEECH_LEVEL})",
                                 extra={"aven_kind": "background"})
-                    self.gui.set_status("IDLE")
+                    self.gui.set_status("LISTENING" if awake else "IDLE")
                     continue
 
                 text = self.voice.transcribe(audio)
 
                 if not text:
-                    self.gui.set_status("LISTENING" if self.active_mode else "IDLE")
+                    self.gui.set_status("LISTENING" if self._awake() else "IDLE")
                     continue
 
                 if self.voice.should_ignore(text):
-                    self.gui.set_status("LISTENING" if self.active_mode else "IDLE")
+                    self.gui.set_status("LISTENING" if self._awake() else "IDLE")
                     continue
+
+                text = self._fix_leading_wake(text)
 
                 # ── Merge a sentence split by a natural pause ("Jarvis open ..." + "youtube") ──
                 if self._pending_text and (time.time() - self._pending_time) < 5.0:
@@ -5398,8 +5919,14 @@ class Jarvis:
 
                 # ── STRICT WAKE WORD CHECK ("Jarvis" required) ──
                 # Only process or buffer if "Jarvis" was spoken (or within 8s after standalone "Jarvis")
-                in_followup = self.active_mode and (time.time() - self.active_since) <= 8.0
-                if not (Config.WAKE_WORD_ENABLED and self._has_wake_word(text)) and not in_followup:
+                has_wake = Config.WAKE_WORD_ENABLED and self._has_wake_word(text)
+                in_followup = self._awake()
+                if not has_wake and in_followup and self._is_stray_followup(text):
+                    logger.info(f"🤫 Ignored (not a command): '{text}'",
+                                extra={"aven_kind": "background", "aven_text": text})
+                    self.gui.set_status("LISTENING")
+                    continue
+                if not has_wake and not in_followup:
                     if not Config.WAKE_WORD_ENABLED and self._has_wake_word(text):
                         # Said "Hey Aven" while the switch is off: show it in Logs, not as background noise
                         logger.warning(f"🔕 Heard '{text}' but “Listen for Hey Aven” is switched off — "
@@ -5443,12 +5970,17 @@ class Jarvis:
         if (now - getattr(self, "_last_auto_mute_ts", 0.0)) < 2.0:
             return
         self._last_auto_mute_ts = now
-        try:
-            muted_apps = DiscordAndCallAgent.auto_mute_all_active_calls()
-            if muted_apps:
-                self.gui.log_message(f"🔇 Auto-muted {', '.join(muted_apps)} mic for Aven", "SYS")
-        except Exception as e:
-            logger.debug(f"Auto-mute on wake error: {e}")
+
+        def mute():
+            try:
+                muted_apps = DiscordAndCallAgent.auto_mute_all_active_calls()
+                if muted_apps:
+                    self.gui.log_message(f"🔇 Auto-muted {', '.join(muted_apps)} mic for Aven", "SYS")
+            except Exception as e:
+                logger.debug(f"Auto-mute on wake error: {e}")
+        # In the background: looking for calls takes up to a few seconds (window captures,
+        # browser scripting) and the command must not wait for it
+        threading.Thread(target=mute, name="auto-mute", daemon=True).start()
 
     # Action verbs are only incomplete when 1-2 words ("open", "youtube search")
     _DANGLING_VERBS = {
@@ -5474,9 +6006,9 @@ class Jarvis:
         return False
 
     def _handle_text(self, text: str):
-        """Route one complete, transcribed user utterance (strictly gated by 'Jarvis' wake word)."""
+        """Route one complete, transcribed utterance: it needs "Hey Aven" unless Aven is already awake."""
         has_wake = Config.WAKE_WORD_ENABLED and self._has_wake_word(text)
-        in_followup = self.active_mode and (time.time() - self.active_since) <= 8.0
+        in_followup = self._awake()
 
         if not has_wake and not in_followup:
             logger.info(f"🤫 Ignored (no 'Hey Aven' wake word): '{text}'")
@@ -5503,11 +6035,94 @@ class Jarvis:
             self.gui.set_status("LISTENING")
             return
 
-        # Execute the command and immediately require "Jarvis" again for the next command
-        self.active_mode = False
+        cmd = cmd or text
+        if self._ends_conversation(cmd):
+            # "that's all" / "stop listening": back to waiting for "Hey Aven"
+            self.active_mode = False
+            self.voice.chime()
+            self.gui.set_status("IDLE")
+            return
+
         self.gui.set_status("ACTIVE")
-        self.processor.process(cmd or text)
-        self.gui.set_status("IDLE")
+        self.processor.process(cmd)
+        # Conversation mode: stay awake so the next command needs no "Hey Aven". The window
+        # restarts when Aven finishes answering (see _awake). Sleep / lock / quit end it.
+        self.active_mode = Config.CONVERSATION_MODE and self._mic_on and not self._is_farewell(cmd)
+        self.active_since = time.time()
+        self.gui.set_status("LISTENING" if self.active_mode else "IDLE")
+
+    # Said on their own while Aven is awake, these end the conversation
+    _END_PHRASES = frozenset([
+        "thats all", "that s all", "that is all", "that will be all", "thats it", "that s it", "stop listening",
+        "you can stop listening", "go idle", "im done", "i m done", "i am done", "nothing else", "no thanks",
+        "no thank you", "thats all for now", "that s all for now", "thank you thats all", "ok thats all",
+    ])
+
+    def _awake(self) -> bool:
+        """True while Aven listens without the wake word: just woken, or mid-conversation."""
+        if not self.active_mode:
+            return False
+        voice = self.voice
+        speaking = getattr(voice, "is_speaking", None)
+        agent = getattr(getattr(self, "processor", None), "agent", None)
+        if (speaking is not None and speaking.is_set()) or (agent is not None and getattr(agent, "busy", False)):
+            return True                      # still answering: the window starts when it is done
+        last = max(self.active_since, getattr(voice, "_last_spoken", {}).get("end", 0.0))
+        window = Config.FOLLOWUP_SECONDS if Config.CONVERSATION_MODE else Config.WAKE_ONLY_SECONDS
+        if time.time() - last <= window:
+            return True
+        self.active_mode = False
+        return False
+
+    def _rule_action(self, text: str) -> str:
+        """The offline rules' reading of `text`: "chat" when it is no known command."""
+        processor = getattr(self, "processor", None)
+        if processor is None:
+            return "chat"
+        try:
+            if processor._normalized(text) in processor.STOP_PHRASES:
+                return "stop"
+            return processor.intent_parser.rule_parse(text).action
+        except Exception:
+            return "chat"
+
+    def _fix_leading_wake(self, text: str) -> str:
+        """"even open safari" → "hey aven open safari".
+
+        Speech-to-text has never seen the name Aven, so it often writes a real word instead.
+        At the start of a phrase whose rest is a known command, that word was the wake word.
+        """
+        words = text.split()
+        if len(words) < 2 or self._has_wake_word(text):
+            return text
+        skip = 1 if words[0].lower() in Config.WAKE_PREFIXES else 0
+        if len(words) < skip + 2 or re.sub(r'[^a-z]', '', words[skip].lower()) not in Config.WAKE_SOUNDALIKES:
+            return text
+        rest = " ".join(words[skip + 1:])
+        if self._rule_action(rest) == "chat":
+            return text
+        logger.info(f"👂 Took '{words[skip]}' as the wake word: '{text}'")
+        return f"hey {Config.WAKE_PHRASE} {rest}"
+
+    def _is_stray_followup(self, text: str) -> bool:
+        """Mid-conversation, a lone word that is no command ("okay", "so") is noise, not a request."""
+        return len(text.split()) == 1 and self._rule_action(text) == "chat"
+
+    def _ends_conversation(self, cmd: str) -> bool:
+        return " ".join(re.sub(r'[^a-z0-9 ]', ' ', cmd.lower()).split()) in self._END_PHRASES
+
+    def _is_farewell(self, cmd: str) -> bool:
+        """Commands after which Aven should not keep listening for more."""
+        action = self._rule_action(cmd)
+        if action in ("sleep", "lock", "quit"):
+            return True
+        processor = getattr(self, "processor", None)
+        if action == "command" and processor is not None:
+            try:
+                return processor.intent_parser.rule_parse(cmd).query in ("talk.goodbye",)
+            except Exception:
+                return False
+        return False
 
     @staticmethod
     def _wake_token_at(tokens: List[str], i: int) -> bool:
@@ -5524,16 +6139,23 @@ class Jarvis:
         return any(self._wake_token_at(tokens, i) for i in range(len(tokens)))
 
     def _strip_wake(self, text: str) -> str:
-        """Remove "hey aven" (name plus its greeting) wherever it appears."""
-        raw = re.sub(r'[^a-z0-9.\-_ ]', ' ', text.lower()).split()
-        clean = [tok.strip(".-_") for tok in raw]
+        """Remove "hey aven" (name plus its greeting) wherever it appears.
+
+        The rest keeps its wording, capitals and punctuation ("What's 15% of 80?"), which the
+        command library and "type …" rely on.
+        """
+        raw = text.split()
+        clean = [re.sub(r'[^a-z0-9]', '', tok.lower()) for tok in raw]
         drop = set()
         for i in range(len(clean)):
-            if self._wake_token_at(clean, i):
+            if clean[i] and self._wake_token_at(clean, i):
                 drop.add(i)
                 if i > 0 and clean[i - 1] in Config.WAKE_PREFIXES:
                     drop.add(i - 1)
-        return " ".join(tok for i, tok in enumerate(raw) if i not in drop).strip()
+        if not drop:
+            return text.strip()
+        kept = " ".join(tok for i, tok in enumerate(raw) if i not in drop)
+        return kept.strip(" ,.:;!-")
 
     @staticmethod
     def _time_greeting() -> str:

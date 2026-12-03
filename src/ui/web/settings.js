@@ -71,6 +71,7 @@
   async function renderGeneral() {
     const s = await api.get_settings();
     $("#set-wake").checked = !!s.wake_word_enabled;
+    $("#set-convo").checked = s.conversation_mode !== false;
     $("#set-login").checked = !!s.launch_at_login;
     $("#set-voice").value = s.tts_voice;
     $("#set-unload").value = String(s.auto_unload_minutes);
@@ -85,6 +86,10 @@
   $("#set-wake").onchange = (e) => {
     api.save_settings({ wake_word_enabled: e.target.checked });
     toast(e.target.checked ? "Aven listens for “Hey Aven” again" : "“Hey Aven” is off — Aven only listens after you press ⌥ Space", 5000);
+  };
+  $("#set-convo").onchange = (e) => {
+    api.save_settings({ conversation_mode: e.target.checked });
+    toast(e.target.checked ? "Say “Hey Aven” once — Aven keeps listening for your next commands" : "Aven needs “Hey Aven” before every command", 5000);
   };
   $("#set-login").onchange = (e) => api.save_settings({ launch_at_login: e.target.checked });
   $("#set-voice").onchange = (e) => api.save_settings({ tts_voice: e.target.value });
@@ -566,8 +571,33 @@
         <span class="cmd-action">${esc(it.action)}</span></div>`).join("")}</div>`;
     }).join("");
     $("#cmd-list").innerHTML = html || `<p class="muted">No commands match “${esc(q)}”.</p>`;
+    const total = commands.reduce((n, cat) => n + cat.items.length, 0);
+    $("#cmd-count").textContent = q ? "" : `${total} commands in ${commands.length} groups. Chain them with “then”, or save them as routines.`;
   }
   $("#cmd-search").oninput = renderCommands;
+
+  // Type a command instead of saying it (same path as voice; the reply is shown, not spoken)
+  async function runTyped() {
+    const text = $("#cmd-try").value.trim();
+    if (!text) return;
+    $("#cmd-run").disabled = true;
+    $("#cmd-result").textContent = "Working…";
+    try {
+      const res = await api.run_command(text);
+      $("#cmd-result").textContent = res.ok ? res.reply : res.error;
+    } catch (err) {
+      $("#cmd-result").textContent = "That didn’t work — see Logs.";
+    }
+    $("#cmd-run").disabled = false;
+  }
+  $("#cmd-run").onclick = runTyped;
+  $("#cmd-try").onkeydown = (ev) => { if (ev.key === "Enter") runTyped(); };
+  $("#cmd-list").onclick = (ev) => {
+    const row = ev.target.closest(".cmd");
+    if (!row) return;
+    $("#cmd-try").value = row.querySelector("q").textContent;
+    $("#cmd-try").focus();
+  };
 
   // ── Logs ──
   async function refreshLogs() {

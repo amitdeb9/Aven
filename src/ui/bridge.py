@@ -49,7 +49,7 @@ CLOUD_KEYS = {
 
 # Engine status text -> orb state
 _THINKING = {"PROCESSING", "THINKING", "ACTIVE", "SEEING", "RUNNING CMD", "READING PAGE",
-             "SENDING", "COMPUTER USE"}
+             "SENDING", "COMPUTER USE", "WORKING"}
 
 
 def orb_state(status: str, speaking: bool, mic_on: bool) -> str:
@@ -105,6 +105,22 @@ class LogBuffer(logging.Handler):
 
 
 LOG_BUFFER = LogBuffer()
+
+
+LIBRARY_MARKER = "<!-- command-library -->"   # below this line VOICE_COMMANDS.md is generated from the registry
+
+
+def library_commands() -> List[Dict[str, Any]]:
+    """Command library -> [{category, items: [{phrases, action}]}], in registration order."""
+    try:
+        from src.commands import registry
+    except Exception:
+        logger.warning("Command library unavailable", exc_info=True)
+        return []
+    grouped: Dict[str, List[Dict[str, Any]]] = {}
+    for cmd in registry.REGISTRY:
+        grouped.setdefault(cmd.category, []).append({"phrases": list(cmd.examples), "action": cmd.help})
+    return [{"category": name, "items": items} for name, items in grouped.items()]
 
 
 def parse_commands(markdown: str) -> List[Dict[str, Any]]:
@@ -384,7 +400,7 @@ class Api:
     REMINDER_MINUTES = ("water_minutes", "break_minutes", "eye_minutes", "mic_off_minutes", "idle_minutes")
 
     def save_settings(self, updates: Dict[str, Any]) -> Dict[str, Any]:
-        allowed = {"wake_word_enabled", "launch_at_login", "tts_voice", "auto_unload_minutes",
+        allowed = {"wake_word_enabled", "conversation_mode", "launch_at_login", "tts_voice", "auto_unload_minutes",
                    "routing_mode", "active_model", "onboarding_complete", "openrouter_model", "news_time",
                    "stt_engine", "news_topics", "mic_sensitivity", "logs_show_background",
                    *self.REMINDER_SWITCHES, *self.REMINDER_MINUTES}
@@ -403,8 +419,9 @@ class Api:
             updates.pop("stt_engine")
         if updates.get("mic_sensitivity") not in (None, "high", "normal", "low"):
             updates.pop("mic_sensitivity")
-        if "logs_show_background" in updates:
-            updates["logs_show_background"] = bool(updates["logs_show_background"])
+        for key in ("logs_show_background", "conversation_mode"):
+            if key in updates:
+                updates[key] = bool(updates[key])
         if "news_topics" in updates:
             updates["news_topics"] = str(updates["news_topics"]).strip()[:120]
         if "openrouter_model" in updates:
@@ -630,11 +647,32 @@ class Api:
         app_config.save_settings({"onboarding_complete": True})
 
     def get_commands(self) -> List[Dict[str, Any]]:
+        """The hand-written guide plus every command in the library (straight from the registry,
+        so the list in Settings can never drift from what Aven actually understands)."""
         try:
             text = app_config.resource_path("assets/VOICE_COMMANDS.md").read_text(encoding="utf-8")
         except OSError:
-            return []
-        return parse_commands(text)
+            text = ""
+        categories = parse_commands(text.split(LIBRARY_MARKER)[0])
+        return categories + library_commands()
+
+    def run_command(self, text: str) -> Dict[str, Any]:
+        """Run a typed command exactly as if it had been spoken; the reply is returned, not spoken."""
+        engine = self._ui._engine
+        processor = getattr(engine, "processor", None) if engine else None
+        text = (text or "").strip()
+        if processor is None:
+            return {"ok": False, "error": "Aven is still starting — try again in a moment."}
+        if not text:
+            return {"ok": False, "error": "Type a command first."}
+        self._ui.log_message(text, "USER")
+        try:
+            reply = processor.execute(text) or "Done."
+        except Exception:
+            logger.error("Typed command failed: %s", text, exc_info=True)
+            return {"ok": False, "error": "That command failed — Settings → Logs has the details."}
+        self._ui.log_message(reply, "JARVIS")
+        return {"ok": True, "reply": reply}
 
     # ── AI brain ──
 
@@ -927,6 +965,7 @@ def apply_settings(settings: Dict[str, Any]) -> None:
     except Exception:
         return
     Config.WAKE_WORD_ENABLED = bool(settings.get("wake_word_enabled", True))
+    Config.CONVERSATION_MODE = bool(settings.get("conversation_mode", True))
     stt_model, online_first = app_config.STT_ENGINES.get(settings.get("stt_engine"), app_config.STT_ENGINES["whisper"])
     Config.STT_MODEL = stt_model
     Config.STT_ONLINE_FIRST = online_first

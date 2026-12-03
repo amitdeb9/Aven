@@ -63,8 +63,8 @@ class LLMConfig:
     if _RAW_GEMINI.startswith("YAIza"):
         _RAW_GEMINI = _RAW_GEMINI[1:]
     GEMINI_API_KEY: str = _RAW_GEMINI if _RAW_GEMINI and not _RAW_GEMINI.lower().startswith("your_key") and len(_RAW_GEMINI) > 15 else ""
-    GEMINI_CHAT_MODEL: str = os.getenv("GEMINI_CHAT_MODEL", "gemini-1.5-flash")
-    GEMINI_VISION_MODEL: str = os.getenv("GEMINI_VISION_MODEL", "gemini-1.5-flash")
+    GEMINI_CHAT_MODEL: str = os.getenv("GEMINI_CHAT_MODEL", "gemini-flash-latest")
+    GEMINI_VISION_MODEL: str = os.getenv("GEMINI_VISION_MODEL", "gemini-flash-latest")
 
     # 4. Hugging Face Inference API
     HF_TOKEN: str = os.getenv("HF_TOKEN", "").strip().strip('"').strip("'")
@@ -334,7 +334,10 @@ class LLMProvider:
                 system_instruction=system_prompt,
                 generation_config={"temperature": temperature, "max_output_tokens": max_tokens},
             )
-            resp = g_model.generate_content(prompt)
+            # This path has no message list: fold earlier turns into the prompt so context isn't lost
+            turns = [f"{'Assistant' if m.get('role') == 'assistant' else 'User'}: {m.get('content', '')}" for m in messages or []]
+            full_prompt = "\n\n".join(turns + [f"User: {prompt}"]) if turns else prompt
+            resp = g_model.generate_content(full_prompt)
             return resp.text.strip() if resp and resp.text else ""
 
         client = candidate["client"]

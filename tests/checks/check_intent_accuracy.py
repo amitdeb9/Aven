@@ -2,7 +2,8 @@
 """Intent accuracy corpus — realistic speech + garbled STT forms seen in logs.
 Run: python3 tests/checks/check_intent_accuracy.py   (must stay >= 95%)
 
-Each case: (utterance, expected rule-based action). Internal action names are
+Each case: (utterance, expected rule-based action). "command" means the phrase is answered by the
+command library in src/commands (dates, small talk in basic mode, ...). Internal action names are
 canonical; aliases that the dispatcher handles identically are asserted as the
 action it actually returns (e.g. 'mute mic' -> discord_mute, 'motivate me' -> quote).
 """
@@ -90,7 +91,7 @@ CASES = [
     ("check the battery", "battery"),
     ("what time is it", "time"),
     ("what's the time", "time"),
-    ("today's date", "time"),
+    ("today's date", "command"),
     ("lock screen", "lock"),
     ("lock my mac", "lock"),
     ("empty trash", "empty_trash"),
@@ -152,13 +153,13 @@ CASES = [
     ("focus session", "pomodoro"),
 
     # ── Chat / help (must NOT be misrouted) ─────────────────
-    ("hello", "chat"),
-    ("how are you", "chat"),
+    ("hello", "command"),
+    ("how are you", "command"),
     ("tell me a joke", "joke"),
     ("motivate me", "quote"),
-    ("what can you do", "help"),
-    ("thank you", "chat"),
-    ("who are you", "chat"),
+    ("what can you do", "command"),
+    ("thank you", "command"),
+    ("who are you", "command"),
 
     # ── Mic, tabs, automation ───────────────────────────────
     ("mute mic", "discord_mute"),

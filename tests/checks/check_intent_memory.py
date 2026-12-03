@@ -79,7 +79,7 @@ assert cp.proactive.reset
 assert "45" in cp.voice.said[-1]
 
 # Offline unknown command → one helpful deterministic reply (no random canned lines)
-msg = jarvis.AIEngine._fallback("what is quantum entanglement")
+msg = jarvis.AIEngine._fallback("reticulate the splines for me")
 assert "help" in msg.lower(), msg
 assert "api key" in msg.lower(), msg
 

@@ -46,6 +46,10 @@
             <label class="switch"><input type="checkbox" id="set-wake"><i></i></label>
           </div>
           <div class="row">
+            <span><b>Stay awake after a command</b><small>Say “Hey Aven” once, then keep giving commands — Aven stops listening after 20 quiet seconds or “that's all”</small></span>
+            <label class="switch"><input type="checkbox" id="set-convo"><i></i></label>
+          </div>
+          <div class="row">
             <span><b>Open at login</b><small>Start Aven when you log in to your Mac</small></span>
             <label class="switch"><input type="checkbox" id="set-login"><i></i></label>
           </div>
@@ -189,7 +193,13 @@
 
       <section class="page hidden" data-page="commands">
         <h1>Commands</h1>
+        <div class="try-row">
+          <input id="cmd-try" type="text" placeholder="Type a command to try it — e.g. set volume to 40" autocomplete="off" spellcheck="false">
+          <button id="cmd-run" class="btn primary">Run</button>
+        </div>
+        <p id="cmd-result" class="muted small try-result">Anything you can say, you can type here. Click a command below to fill it in.</p>
         <input id="cmd-search" class="search" type="search" placeholder="Search commands…">
+        <p id="cmd-count" class="muted small"></p>
         <div id="cmd-list"></div>
       </section>
 

@@ -22,7 +22,7 @@ APP_NAME = "Aven"
 LOGGER_NAME = "aven"
 WAKE_WORD = "hey aven"
 BUNDLE_ID = "com.amitdeb9.aven"
-VERSION = "0.2.7"
+VERSION = "0.3.0"
 GITHUB_REPO = "amitdeb9/Aven"   # update checks read this repo's latest release
 
 LOCAL_LLM_HOST = "127.0.0.1"
@@ -46,6 +46,7 @@ STT_ENGINES = {
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "onboarding_complete": False,
     "wake_word_enabled": True,
+    "conversation_mode": True,     # after "Hey Aven", keep listening: follow-up commands need no wake word
     "launch_at_login": False,
     "tts_voice": "en-IN-PrabhatNeural",
     "routing_mode": ROUTING_CLOUD_ONLY,
