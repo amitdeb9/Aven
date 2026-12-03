@@ -509,7 +509,7 @@ class Api:
 
         def run() -> None:
             from src.core.assistant_engine import Config, SystemControl
-            text = SystemControl.get_news_briefing(Config.NEWS_TOPICS)
+            text = SystemControl.get_news_briefing(Config.NEWS_TOPICS or SystemControl.DAILY_NEWS_TOPIC)
             self._ui.log_message(text, "JARVIS")
             engine.voice.speak(text)
         threading.Thread(target=run, name="news-now", daemon=True).start()

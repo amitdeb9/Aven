@@ -335,6 +335,61 @@ class AgentFlowTests(Flow):
         self.assertFalse(self.ran("whatsapp://"))
 
 
+class NewsTests(unittest.TestCase):
+    FEED = """<rss><channel>
+      <item><title>Old AI story - Wire</title><source>Wire</source><pubDate>{old}</pubDate><link>https://n/0</link></item>
+      <item><title>Anthropic to launch applied AI lab in India - Reuters</title><source>Reuters</source><pubDate>{new}</pubDate><link>https://n/1</link></item>
+      <item><title>Amazon Releases Ergo, Its First Open-Weight AI Model - AI Insider</title><source>AI Insider</source><pubDate>{mid}</pubDate><link>https://n/2</link></item>
+      <item><title>Amazon releases Ergo, its first open-weight AI model - Other</title><source>Other</source><pubDate>{mid}</pubDate><link>https://n/3</link></item>
+      <item><title>Prosecutors Want to Revoke Release of Alleged OpenAI Spy - KQED</title><source>KQED</source><pubDate>{mid}</pubDate><link>https://n/4</link></item>
+    </channel></rss>"""
+
+    def feed(self):
+        from datetime import timedelta, timezone
+        from email.utils import format_datetime
+        now = datetime.now(timezone.utc)
+        body = self.FEED.format(old=format_datetime(now - timedelta(days=5)), new=format_datetime(now - timedelta(hours=1)),
+                                mid=format_datetime(now - timedelta(hours=6))).encode("utf-8")
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = body
+        return mock.patch("urllib.request.urlopen", return_value=response)
+
+    def test_fresh_deduplicated_and_launches_first(self):
+        with self.feed() as urlopen:
+            items = engine.SystemControl.get_news_items("AI")
+        self.assertEqual([it["source"] for it in items], ["AI Insider", "Reuters", "KQED"])    # old story and the duplicate are gone
+        self.assertEqual(items[0]["title"], "Amazon Releases Ergo, Its First Open-Weight AI Model")
+        url = urlopen.call_args[0][0].full_url
+        self.assertIn("when%3A2d", url)
+        self.assertIn("OpenAI", url)
+
+    def test_model_launch_detection(self):
+        launch = engine.SystemControl.is_model_launch
+        self.assertTrue(launch("OpenAI launches GPT-6 for all users"))
+        self.assertTrue(launch("Amazon Releases Ergo, Its First Open-Weight AI Model"))
+        self.assertFalse(launch("Anthropic to launch applied AI lab in India"))
+        self.assertFalse(launch("Prosecutors Want to Revoke Release of Alleged OpenAI Spy"))
+        self.assertFalse(launch("AI stocks fall as investors worry"))
+
+    def test_briefing_reads_headlines_with_sources_and_says_what_is_a_launch(self):
+        with self.feed(), mock.patch.object(engine, "get_llm", None):
+            text = engine.SystemControl.get_news_briefing("AI")
+        self.assertTrue(text.startswith("Here is today's AI news. One headline is a new model launch, and it comes first. "
+                                        "Amazon Releases Ergo, Its First Open-Weight AI Model from AI Insider."), text)
+
+    def test_no_fresh_news_is_said_plainly(self):
+        empty = mock.MagicMock()
+        empty.__enter__.return_value.read.return_value = b"<rss><channel></channel></rss>"
+        with mock.patch("urllib.request.urlopen", return_value=empty):
+            self.assertEqual(engine.SystemControl.get_news_briefing("AI"), "No new AI news in the last day, Boss.")
+        with mock.patch("urllib.request.urlopen", side_effect=OSError("offline")):
+            self.assertIn("couldn't reach the news", engine.SystemControl.get_news_briefing("AI"))
+
+    def test_topics_from_settings(self):
+        self.assertEqual(engine.SystemControl._news_query("technology, cricket and New Delhi"), 'technology OR cricket OR "New Delhi"')
+        self.assertEqual(engine.SystemControl._news_query(""), "")
+
+
 class HelperTests(unittest.TestCase):
     def test_reminder_when(self):
         now = datetime(2026, 12, 3, 15, 0)

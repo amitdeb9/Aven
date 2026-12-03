@@ -2674,7 +2674,7 @@ class ProactiveAssistant:
 
         # 4. Daily news briefing — once per day, after NEWS_BRIEFING_TIME
         if Config.NEWS_BRIEFING_ENABLED and self._news_due():
-            self._say(SystemControl.get_news_briefing(Config.NEWS_TOPICS))
+            self._say(SystemControl.get_news_briefing(Config.NEWS_TOPICS or SystemControl.DAILY_NEWS_TOPIC))
             return
 
         # 5. If Microphone is OFF → remind every N minutes that mic is off
@@ -3236,52 +3236,118 @@ class SystemControl:
             logger.warning(f"Weather lookup fallback: {e}")
         return "Could not retrieve live weather right now, Boss."
 
-    @staticmethod
-    def get_news(topic: str = "", limit: int = 6) -> List[str]:
+    # The daily briefing covers AI news unless other topics are set in Settings → Reminders
+    DAILY_NEWS_TOPIC = "AI"
+    _AI_NEWS_QUERY = ('"AI model" OR "artificial intelligence" OR OpenAI OR Anthropic OR "Google Gemini" OR "DeepMind" '
+                      'OR "Meta AI" OR xAI OR Mistral OR "large language model"')
+    # A model launch = a launch verb AND something that names a model ("Amazon releases Ergo, its first open-weight AI model").
+    # "Anthropic to launch a lab" or "release of an alleged spy" must not count.
+    _LAUNCH_VERB = re.compile(r'\b(?:launch(?:es|ed)?|releases?(?!\s+of\b)|released|unveil(?:s|ed)?|announc(?:es|ed)|introduc(?:es|ed)|'
+                              r'debuts?|debuted|rolls?\s+out|ships?)\b', re.IGNORECASE)
+    _MODEL_WORD = re.compile(r'\b(?:models?|LLMs?|GPT[-\s]?\w*|Claude|Gemini|Llama|Grok|DeepSeek|Qwen|Gemma|Phi[-\s]?\d|Sora|Veo|'
+                             r'open[-\s]weights?|chatbot|foundation model)\b', re.IGNORECASE)
+
+    @classmethod
+    def is_model_launch(cls, title: str) -> bool:
+        return bool(cls._LAUNCH_VERB.search(title) and cls._MODEL_WORD.search(title))
+
+    @classmethod
+    def _news_query(cls, topic: str) -> str:
+        """Settings topics ("technology, cricket") -> one search that matches any of them."""
+        topics = [t.strip() for t in re.split(r'[,;]|\band\b', topic or "") if t.strip()]
+        parts = [cls._AI_NEWS_QUERY if t.lower() in ("ai", "a.i.", "artificial intelligence", "ai news", "ai models") else
+                 (f'"{t}"' if " " in t else t) for t in topics]
+        return " OR ".join(parts)
+
+    @classmethod
+    def get_news_items(cls, topic: str = "", limit: int = 6, max_age_hours: int = 36) -> List[Dict[str, Any]]:
+        """Fresh headlines from Google News over the Mac's internet connection: newest first, one per
+        story, nothing older than `max_age_hours`. Each item: title, source, published (datetime), link."""
+        import xml.etree.ElementTree as ET
+        from datetime import timedelta, timezone
+        from email.utils import parsedate_to_datetime
+        query = cls._news_query(topic)
+        if query:
+            url = ("https://news.google.com/rss/search?hl=en-US&gl=US&ceid=US:en&q="
+                   + urllib.parse.quote(f"({query}) when:{max(1, round(max_age_hours / 24))}d"))
+        else:
+            url = "https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en"
+        req = urllib.request.Request(url, headers={"User-Agent": "Aven/1.0 (macOS voice assistant)"})
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data = resp.read().decode("utf-8", "ignore")
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=max_age_hours)
+        items, seen = [], set()
+        for item in ET.fromstring(data).iter("item"):
+            src = (item.findtext("source") or "").strip()
+            title = (item.findtext("title") or "").strip()
+            if src and title.endswith(f" - {src}"):
+                title = title[: -len(src) - 3].strip()
+            try:
+                published = parsedate_to_datetime(item.findtext("pubDate") or "")
+            except (TypeError, ValueError):
+                published = None
+            if not title or (query and (published is None or published < cutoff)):
+                continue
+            key = " ".join(sorted(set(re.findall(r'[a-z0-9]{4,}', title.lower())))[:6])   # same story, different outlet
+            if key in seen:
+                continue
+            seen.add(key)
+            items.append({"title": title, "source": src, "published": published, "link": (item.findtext("link") or "").strip()})
+        if query:
+            # Model launches first, then newest
+            items.sort(key=lambda it: (not cls.is_model_launch(it["title"]), -(it["published"].timestamp() if it["published"] else 0)))
+        return items[:limit]
+
+    @classmethod
+    def get_news(cls, topic: str = "", limit: int = 6) -> List[str]:
         """Top headlines via Google News RSS — free, no API key, works for any topic."""
         try:
-            import xml.etree.ElementTree as ET
-            q = urllib.parse.quote(topic.strip()) if topic.strip() else ""
-            url = (f"https://news.google.com/rss/search?q={q}&hl=en-IN&gl=IN&ceid=IN:en" if q
-                   else "https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en")
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                data = resp.read().decode("utf-8", "ignore")
-            titles = []
-            for item in ET.fromstring(data).iter("item"):
-                title = (item.findtext("title") or "").strip()
-                src = (item.findtext("source") or "").strip()
-                if title:
-                    titles.append(f"{title} from {src}" if src else title)
-                if len(titles) >= limit:
-                    break
-            return titles
+            return [f"{it['title']} from {it['source']}" if it["source"] else it["title"]
+                    for it in cls.get_news_items(topic, limit)]
         except Exception as e:
             logger.warning(f"News fetch failed: {e}")
             return []
 
     @classmethod
     def get_news_briefing(cls, topic: str = "") -> str:
-        """Spoken news briefing: LLM summary if available, raw headlines otherwise."""
+        """Spoken news briefing. Headlines are read as published, with their source, so nothing is
+        invented; an AI brain only shortens them and is told to add nothing."""
         topic = (topic or "").replace("latest", "").replace("today", "").strip()
-        headlines = cls.get_news(topic)
-        if not headlines:
-            return "Could not fetch the news right now, Boss."
-        lead = f"Here are the latest headlines on {topic}." if topic else "Here are the latest news headlines."
+        is_ai = topic.lower() in ("ai", "artificial intelligence", "ai news", "ai models")
+        try:
+            items = cls.get_news_items(topic, limit=5)
+        except Exception as e:
+            logger.warning(f"News fetch failed: {e}")
+            return "I couldn't reach the news right now, Boss. Check the internet connection."
+        if not items:
+            return (f"No new {'AI' if is_ai else topic} news in the last day, Boss." if topic
+                    else "Could not fetch the news right now, Boss.")
+        headlines = [f"{it['title']} from {it['source']}" if it["source"] else it["title"] for it in items]
+        if is_ai:
+            launches = [it for it in items if cls.is_model_launch(it["title"])]
+            if len(launches) == 1:
+                lead = "Here is today's AI news. One headline is a new model launch, and it comes first."
+            elif launches:
+                lead = f"Here is today's AI news. {len(launches)} headlines are new model launches, and they come first."
+            else:
+                lead = "Here is today's AI news. I don't see a new model launch in today's headlines."
+        else:
+            lead = f"Here are the latest headlines on {topic}." if topic else "Here are the latest news headlines."
         llm = get_llm() if get_llm else None
         if llm and llm.is_available:
             try:
                 summary = llm.generate(
-                    prompt="Summarize these news headlines into 2-3 short sentences, spoken style, no markdown:\n"
+                    prompt="Read these headlines as a short spoken briefing of 3-4 sentences. Use ONLY what the headlines say: "
+                           "no extra facts, dates, numbers or opinions, and name the source of each item.\n"
                            + "\n".join(headlines),
-                    system_prompt="You are a news reader for a voice assistant. Concise and natural.",
-                    temperature=0.3, max_tokens=150,
+                    system_prompt="You are a news reader for a voice assistant. Accurate first, then concise. No markdown.",
+                    temperature=0.1, max_tokens=220,
                 ).strip()
                 if summary:
                     return f"{lead} {summary}"
             except Exception as e:
                 logger.warning(f"News LLM summary failed: {e}")
-        return lead + " " + " ".join(headlines)
+        return lead + " " + ". ".join(headlines[:4]) + "."
 
     @staticmethod
     def get_disk_space() -> str:
