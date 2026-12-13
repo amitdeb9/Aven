@@ -970,6 +970,15 @@ int main(int argc, const char * argv[]) {
 
     # ── Universal Auto-Mute When User Calls "Jarvis" ──────────
 
+    @staticmethod
+    def _screen_capture_allowed() -> bool:
+        """Screen Recording already granted? Checks without showing macOS's permission prompt."""
+        try:
+            import Quartz
+            return bool(Quartz.CGPreflightScreenCaptureAccess())
+        except Exception:
+            return False
+
     @classmethod
     def auto_mute_all_active_calls(cls) -> list:
         """
@@ -989,6 +998,13 @@ int main(int argc, const char * argv[]) {
                 muted_platforms.append("Google Meet")
         except Exception:
             pass
+
+        # 2-3 read call windows with screen captures. On every "Hey Aven" that must never make macOS
+        # ask for Screen Recording: without the permission already given, skip them quietly.
+        if not cls._screen_capture_allowed():
+            if muted_platforms:
+                logger.info(f"🔇 Auto-muted active call mic(s) on wake: {', '.join(muted_platforms)}")
+            return muted_platforms
 
         # 2. Discord (check window buffer in background first!)
         try:

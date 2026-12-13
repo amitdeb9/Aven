@@ -17,6 +17,7 @@ import queue
 import re
 import secrets
 import subprocess
+from shlex import quote as shlex_quote
 import threading
 import time
 import urllib.parse
@@ -295,6 +296,10 @@ def quit_app(ui: Optional[AvenUI] = None) -> None:
             llm.shutdown()
     except Exception:
         pass
+    # Anything Aven started that would outlive it (a sentence still playing, the online voice
+    # being fetched, an OpenJarvis job) ends with it
+    subprocess.run(["pkill", "-TERM", "-P", str(os.getpid())], check=False,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     os._exit(0)
 
 
@@ -395,14 +400,15 @@ class Api:
     def get_settings(self) -> Dict[str, Any]:
         return app_config.load_settings()
 
-    REMINDER_SWITCHES = ("reminders_speak", "water_reminder", "break_reminder", "eye_reminder",
+    REMINDER_SWITCHES = ("water_reminder", "break_reminder", "eye_reminder",
                          "mic_off_reminder", "idle_checkin", "late_night_reminder", "news_briefing")
     REMINDER_MINUTES = ("water_minutes", "break_minutes", "eye_minutes", "mic_off_minutes", "idle_minutes")
 
     def save_settings(self, updates: Dict[str, Any]) -> Dict[str, Any]:
         allowed = {"wake_word_enabled", "conversation_mode", "launch_at_login", "tts_voice", "auto_unload_minutes",
                    "routing_mode", "active_model", "onboarding_complete", "openrouter_model", "news_time",
-                   "stt_engine", "news_topics", "mic_sensitivity", "logs_show_background",
+                   "stt_engine", "news_topics", "mic_sensitivity", "logs_show_background", "openjarvis_enabled",
+                   "save_voice_commands",
                    *self.REMINDER_SWITCHES, *self.REMINDER_MINUTES}
         updates = {k: v for k, v in (updates or {}).items() if k in allowed}
         if "auto_unload_minutes" in updates:
@@ -419,7 +425,7 @@ class Api:
             updates.pop("stt_engine")
         if updates.get("mic_sensitivity") not in (None, "high", "normal", "low"):
             updates.pop("mic_sensitivity")
-        for key in ("logs_show_background", "conversation_mode"):
+        for key in ("logs_show_background", "conversation_mode", "openjarvis_enabled", "save_voice_commands"):
             if key in updates:
                 updates[key] = bool(updates[key])
         if "news_topics" in updates:
@@ -434,12 +440,73 @@ class Api:
         apply_settings(settings)
         if "wake_word_enabled" in updates:
             self._ui.emit("health", **health_status(self._ui._engine))
+        if "tts_voice" in updates and self._ui._engine is not None:
+            # Render the instant clips ("Yes, Boss?", reminders, the eye-rest count) in the new voice
+            engine = self._ui._engine
+            engine.voice.warm_phrases(engine._fixed_phrases())
+        if updates.get("stt_engine") == "apple":
+            from src.macos import apple_speech
+            if apple_speech.get().status() == "not_determined":
+                # macOS asks once; the Settings page refreshes its hint when you answer
+                apple_speech.get().request_access(lambda status: self._ui.emit("apple_speech", **self.apple_speech_status()))
         if "stt_engine" in updates and self._ui._engine is not None:
             # Load (or download, the first time) the new speech model now, not on the next command
             threading.Thread(target=self._ui._engine.voice.ensure_whisper, name="stt-switch", daemon=True).start()
         if {"routing_mode", "active_model", "auto_unload_minutes", "openrouter_model"} & updates.keys():
             self._reconfigure_brain(settings)
         return settings
+
+    # ── My voice (saved voice commands) ──
+
+    def voice_history(self) -> Dict[str, Any]:
+        from src.core import voice_history
+        return {"enabled": voice_history.enabled(), "items": voice_history.items(),
+                "mb": round(voice_history.total_bytes() / 1e6, 1)}
+
+    def play_voice(self, item_id: str) -> Dict[str, Any]:
+        """Play one saved command through the Mac's speakers (stops the one already playing)."""
+        from src.core import voice_history
+        self.stop_voice()
+        path = voice_history.path(item_id)
+        if path is None:
+            return {"ok": False, "error": "That recording is gone."}
+        self._voice_player = subprocess.Popen(["afplay", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        player = self._voice_player
+
+        def done() -> None:
+            player.wait()
+            self._ui.emit("voice_played", id=item_id)
+        threading.Thread(target=done, name="voice-play", daemon=True).start()
+        return {"ok": True}
+
+    def stop_voice(self) -> None:
+        player = getattr(self, "_voice_player", None)
+        if player is not None and player.poll() is None:
+            player.terminate()
+
+    def delete_voice(self, item_id: str) -> Dict[str, Any]:
+        from src.core import voice_history
+        self.stop_voice()
+        voice_history.delete(item_id)
+        return self.voice_history()
+
+    def delete_all_voice(self) -> Dict[str, Any]:
+        from src.core import voice_history
+        self.stop_voice()
+        voice_history.delete_all()
+        return self.voice_history()
+
+    def apple_speech_status(self) -> Dict[str, Any]:
+        from src.macos import apple_speech
+        try:
+            return apple_speech.get().info()
+        except Exception as e:
+            log.warning("Apple Speech status failed: %s", e)
+            return {"installed": False, "status": "unavailable", "on_device": False, "available": False}
+
+    def open_dictation_settings(self) -> None:
+        """Keyboard settings, where Dictation languages (and their offline packs) are added."""
+        subprocess.run(["open", "x-apple.systempreferences:com.apple.Keyboard-Settings.extension"], check=False)
 
     # ── Logs ──
 
@@ -508,8 +575,8 @@ class Api:
             return {"ok": False, "error": "Aven is still starting — try again in a moment."}
 
         def run() -> None:
-            from src.core.assistant_engine import Config, SystemControl
-            text = SystemControl.get_news_briefing(Config.NEWS_TOPICS or SystemControl.DAILY_NEWS_TOPIC)
+            # The same briefing as 9:00 AM: today's calendar and priority emails, then the news
+            text = engine.proactive.daily_briefing()
             self._ui.log_message(text, "JARVIS")
             engine.voice.speak(text)
         threading.Thread(target=run, name="news-now", daemon=True).start()
@@ -520,6 +587,73 @@ class Api:
         if sched is not None:
             sched.cancel_task(task_id)
         return self.list_reminders()
+
+    # ── OpenJarvis ──
+
+    # Commands that talk to you (chat, OAuth in the browser) run in Terminal, not the panel
+    OPENJARVIS_INTERACTIVE = ("chat", "connect", "gui", "auth", "init", "host", "dashboard")
+
+    def _openjarvis(self):
+        engine = self._ui._engine
+        oj = getattr(getattr(engine, "processor", None), "openjarvis", None) if engine else None
+        if oj is None:
+            from src.agents.openjarvis import OpenJarvis
+            from src.core.llm_provider import get_llm
+            oj = getattr(self, "_oj_standalone", None) or OpenJarvis(get_llm)
+            self._oj_standalone = oj
+        return oj
+
+    def openjarvis_status(self) -> Dict[str, Any]:
+        from src.agents import google_briefing
+        status = self._openjarvis().status()
+        status["enabled"] = bool(app_config.load_settings().get("openjarvis_enabled"))
+        status["google_connected"] = google_briefing.is_connected()
+        return status
+
+    def openjarvis_run(self, line: str) -> Dict[str, Any]:
+        """Run a `jarvis …` command; its output streams to the page as "openjarvis" events."""
+        from src.agents import openjarvis
+        try:
+            args = openjarvis.split_command(line)
+        except ValueError as e:
+            return {"ok": False, "error": f"Couldn't read that command: {e}"}
+        if not args or args[0] in self.OPENJARVIS_INTERACTIVE:
+            return self.openjarvis_terminal(line)
+        oj = self._openjarvis()
+        if oj.busy:
+            return {"ok": False, "error": "OpenJarvis is still running the last command — stop it first."}
+
+        def run() -> None:
+            streamed = []
+
+            def on_line(text: str) -> None:
+                streamed.append(text)
+                self._ui.emit("openjarvis", line=text)
+            res = oj.run(args, on_line=on_line)
+            # A run that never started (not installed, busy) has only its message to show
+            self._ui.emit("openjarvis", done=True, ok=res.ok, code=res.code, line="" if streamed else res.output)
+        threading.Thread(target=run, name="openjarvis-cli", daemon=True).start()
+        return {"ok": True, "started": True, "brain": oj.status()["brain"]}
+
+    def openjarvis_cancel(self) -> bool:
+        return self._openjarvis().cancel()
+
+    def openjarvis_terminal(self, line: str = "") -> Dict[str, Any]:
+        """Open Terminal running `jarvis …` (or the installer when it isn't installed yet)."""
+        from src.agents import openjarvis
+        cli = openjarvis.find_cli()
+        if cli is None:
+            command = openjarvis.INSTALL_COMMAND
+        else:
+            args = openjarvis.split_command(line)
+            command = " ".join([shlex_quote(cli), *(shlex_quote(a) for a in args)])
+        script = f'tell application "Terminal"\n activate\n do script {json.dumps(command)}\nend tell'
+        try:
+            subprocess.run(["osascript", "-e", script], check=True, capture_output=True, timeout=10)
+        except Exception as e:
+            log.warning("Could not open Terminal: %s", e)
+            return {"ok": False, "error": "Couldn't open Terminal — allow Aven to control Terminal in System Settings → Privacy → Automation."}
+        return {"ok": True, "terminal": True, "command": command}
 
     # ── Custom AI providers ──
 
@@ -969,12 +1103,13 @@ def apply_settings(settings: Dict[str, Any]) -> None:
     stt_model, online_first = app_config.STT_ENGINES.get(settings.get("stt_engine"), app_config.STT_ENGINES["whisper"])
     Config.STT_MODEL = stt_model
     Config.STT_ONLINE_FIRST = online_first
+    Config.STT_APPLE = settings.get("stt_engine") == "apple"
     Config.MIN_SPEECH_LEVEL = Config.SENSITIVITY_LEVELS.get(settings.get("mic_sensitivity") or "normal", 300)
     Config.NEWS_TOPICS = settings.get("news_topics") or ""
     if settings.get("tts_voice"):
         Config.VOICE_NAME = settings["tts_voice"]
     # Reminders
-    Config.REMINDERS_SPEAK = bool(settings.get("reminders_speak", True))
+    Config.OPENJARVIS_ENABLED = bool(settings.get("openjarvis_enabled", False))
     Config.WATER_REMINDER_ENABLED = bool(settings.get("water_reminder", True))
     Config.WATER_REMINDER_MINUTES = int(settings.get("water_minutes", 45))
     Config.BREAK_REMINDER_ENABLED = bool(settings.get("break_reminder", True))

@@ -205,7 +205,7 @@ class HeartbeatScheduler:
     """
 
     HEARTBEAT_INTERVAL = 30   # seconds between heartbeat checks
-    TASK_CHECK_INTERVAL = 10  # seconds between task due-checks
+    TASK_CHECK_INTERVAL = 1   # seconds between task due-checks (a reminder fires on time, not up to 10 s late)
 
     def __init__(self, task_store: TaskStore, action_handlers: Dict[str, Callable] = None):
         self.store = task_store

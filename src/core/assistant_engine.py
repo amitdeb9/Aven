@@ -22,6 +22,7 @@ import random
 import urllib.parse
 import urllib.request
 import tempfile
+import signal
 from datetime import datetime
 from collections import deque
 from typing import Optional, Dict, List, Tuple, Any
@@ -182,6 +183,36 @@ except Exception as _e:
     Heartbeat = None
 
 try:
+    from src.core import voice_history
+except Exception:
+    voice_history = None
+
+try:
+    from src.macos import apple_speech
+except Exception:
+    apple_speech = None
+
+try:
+    from src.core.phrase_cache import PhraseCache
+except ImportError:
+    PhraseCache = None
+
+try:
+    from src.automation import eye_rest
+except ImportError:
+    eye_rest = None
+
+try:
+    from src.agents import openjarvis
+except ImportError:
+    openjarvis = None
+
+try:
+    from src.agents import google_briefing
+except ImportError:
+    google_briefing = None
+
+try:
     from src.core.menubar import JarvisMenuBar, RUMPS_AVAILABLE
 except ImportError:
     JarvisMenuBar = None
@@ -230,6 +261,7 @@ class Config:
     TTS_FALLBACK_VOICE = os.getenv("TTS_FALLBACK_VOICE", "Daniel")     # macOS say voice used offline
     VOICE_RATE = int(os.getenv("VOICE_SPEED", "190"))                  # macOS say words-per-minute
     STT_MODEL  = os.getenv("STT_MODEL", "base.en")   # Whisper size, set from Settings → Speech recognition
+    STT_APPLE = False   # Settings → Voice engine → Apple Speech (Indian English); Whisper is the fallback
     STT_LANGUAGE = os.getenv("STT_LANGUAGE", "en-IN")  # en-IN handles South Asian + Global English accents & names
     STT_ONLINE_FIRST = False   # True = try Google speech-to-text before offline Whisper (Settings → General)
     # Loudness a phrase must reach to be transcribed (Settings → Microphone sensitivity).
@@ -271,17 +303,17 @@ class Config:
     # Proactive
     PROACTIVE_IDLE_THRESHOLD = int(os.getenv("IDLE_CHECK_SECONDS", "1200"))   # 20 minutes of quiet before check-in
     PROACTIVE_LATE_NIGHT_HOUR = 23
-    PROACTIVE_INTERVAL = 10                                                    # Check timers every 10 seconds
+    PROACTIVE_INTERVAL = 1                                                     # Check timers every second: reminders are on time
     MIC_OFF_REMINDER_MINUTES = int(os.getenv("MIC_OFF_REMINDER_MINUTES", "25")) # Every 25 minutes while mic is off
     WATER_REMINDER_MINUTES = int(os.getenv("WATER_REMINDER_MINUTES", "45"))     # Every 45 minutes (always)
-    # Switches and extra timers, set live from Settings → Reminders
-    REMINDERS_SPEAK = True
+    # Switches and extra timers, set live from Settings → Reminders (reminders are always spoken)
     WATER_REMINDER_ENABLED = True
     BREAK_REMINDER_ENABLED = True
     BREAK_REMINDER_MINUTES = 60
     EYE_REMINDER_ENABLED = False
     EYE_REMINDER_MINUTES = 20
     MIC_OFF_REMINDER_ENABLED = True
+    OPENJARVIS_ENABLED = False     # Settings → OpenJarvis: heavy tasks go to the OpenJarvis CLI
     IDLE_CHECKIN_ENABLED = True
     LATE_NIGHT_ENABLED = True
     NEWS_BRIEFING_ENABLED = True
@@ -839,6 +871,12 @@ class IntentParser:
         t_clean = re.sub(r'^(?:please|can\s+you|could\s+you|would\s+you)\s+', '', t_clean).strip()
         t_clean = re.sub(r'\s+please$', '', t_clean).strip()
         n_words = len(t_clean.split())
+
+        # ── OpenJarvis: "ask Jarvis to …" always; heavy jobs ("deep research …") when it's switched on ──
+        if openjarvis is not None:
+            oj = openjarvis.route(t_clean)
+            if oj is not None and (oj.explicit or Config.OPENJARVIS_ENABLED):
+                return Intent(action="openjarvis", query=oj.query, sub_action=oj.agent, raw=text, data=oj)
 
         # ── Command library (src/commands): whole-phrase matches, so it can't misfire on a question ──
         if command_registry is not None:
@@ -1761,9 +1799,9 @@ class VoiceEngine:
     _STT_PROMPT = (
         "Hey Aven, open VS Code, quit VS Code, close window, browser search, YouTube search, "
         "Facebook search, Google search, Chrome, Safari, WhatsApp, Telegram, Spotify, ChatGPT, "
-        "screenshot, volume, brightness, timer, weather."
+        "screenshot, volume, brightness, timer, weather, Brave browser."
     )
-    _STT_HOTWORDS = "Aven VS Code YouTube Facebook Chrome WhatsApp Spotify ChatGPT browser search"
+    _STT_HOTWORDS = "Aven VS Code YouTube Facebook Chrome Brave WhatsApp Spotify ChatGPT browser search"
     # Classic Whisper hallucinations produced on silence/noise
     _HALLUCINATIONS = {
         "you", "the", "a", "i", "so", "and", "but", "it", "um", "uh", "hmm", "oh",
@@ -1789,6 +1827,12 @@ class VoiceEngine:
         self.is_speaking  = threading.Event()
         self._tts_lock    = threading.Lock()
         self._tts_proc: Optional[subprocess.Popen] = None
+        self._audio_procs: set = set()    # every clip / sentence playing now, so "stop" can end them all
+        self._audio_lock  = threading.Lock()
+        self._interrupt_cb = None         # hears "stop" / "quit" said while Aven is talking
+        self._paused_at   = 0.0           # Aven froze mid-sentence because you started talking
+        self._ref: Optional[Dict[str, Any]] = None   # echo reference of the sound playing now
+        self._envelopes: Dict[str, Any] = {}
         self._tts_gen     = 0
         self._last_spoken = {"text": "", "time": 0.0, "end": 0.0}
         self._mute_until  = 0.0
@@ -1797,6 +1841,15 @@ class VoiceEngine:
         self._confirmation_cb = None
         self._sr_recognizer = sr.Recognizer() if sr else None
         self._google_retry_after = 0.0
+        # Barge-in: the mic stays open during ungated clips (the eye-rest count) and cuts
+        # speech into short pieces, so "stop" is heard within a second
+        self.barge_in     = False
+        self.phrases: Optional[PhraseCache] = None
+        if PhraseCache is not None:
+            try:
+                self.phrases = PhraseCache(app_config.user_data_path("voice_cache/.keep").parent, self._clip_voices)
+            except OSError as e:
+                logger.warning(f"Voice clip cache unavailable: {e}")
 
         try:
             self.vad: Optional[StreamingVAD] = StreamingVAD()
@@ -1926,7 +1979,7 @@ class VoiceEngine:
         logger.warning(f"Google STT failed after retry: {last_err}")
         return ""
 
-    def transcribe(self, audio_bytes: bytes) -> str:
+    def transcribe(self, audio_bytes: bytes, log_kind: str = "", prompt: str = "") -> str:
         try:
             t0 = time.time()
             dur = len(audio_bytes) / 2 / Config.SAMPLE_RATE
@@ -1938,7 +1991,12 @@ class VoiceEngine:
             #    doesn't pay the network timeout on every single command.
             raw = ""
             engine = "Google"
-            if Config.STT_ONLINE_FIRST and time.time() >= self._google_retry_after:
+            # 0. Apple Speech (Indian English) when chosen in Settings; "" on any problem → Whisper
+            if Config.STT_APPLE and apple_speech is not None:
+                raw = apple_speech.get().transcribe(audio_bytes, Config.SAMPLE_RATE)
+                engine = "Apple"
+            if not raw and Config.STT_ONLINE_FIRST and time.time() >= self._google_retry_after:
+                engine = "Google"
                 raw = self._transcribe_google(audio_bytes)
                 if not raw:
                     self._google_retry_after = time.time() + 60
@@ -1963,7 +2021,7 @@ class VoiceEngine:
                     no_speech_threshold=0.6,
                     log_prob_threshold=-1.0,
                     compression_ratio_threshold=2.4,
-                    initial_prompt=self._STT_PROMPT,
+                    initial_prompt=prompt or self._STT_PROMPT,
                 )
                 kept = []
                 for s in segments:
@@ -1979,7 +2037,7 @@ class VoiceEngine:
                 text = self._fix_common_errors(text)
             logger.info(f"🗣️ Heard [{engine}]: '{raw}' → '{text}' ({dur:.1f}s audio, STT {time.time() - t0:.2f}s, "
                         f"volume {getattr(self, 'last_level', 0)})",
-                        extra={"aven_kind": "heard" if text else "background", "aven_text": text})
+                        extra={"aven_kind": log_kind or ("heard" if text else "background"), "aven_text": text})
             # Filter out hallucinations (very short or classic noise phrases)
             if len(text) <= 2 or text in self._HALLUCINATIONS:
                 return ""
@@ -2019,6 +2077,11 @@ class VoiceEngine:
             (r'\b(?:upen|opan|hoppen)\b', 'open'),
             (r'\b(?:cloase|cloz|cloes)\b', 'close'),
             (r'\b(?:crome|google\s*crome|chrom)\b', 'chrome'),
+            # Brave: Bengali-accented English has no separate "v", so Whisper writes "pre border",
+            # "free browser", "pre project" (all from real logs), "brabe", "grave"…
+            (r'\b(?:pre|free|brev|breve|bray|brae|brabe|breb|grave|prev|brave|bre)[\s-]*'
+             r'(?:browser|border|bowser|brother|project|rouser|browse|brows|brazer|bra?ser)\b', 'brave browser'),
+            (r'^((?:(?:hey\s+)?aven\s+)?(?:open|launch|start|close|quit))\s+(?:brabe|breb|brev|breve|bray|brae|grave)$', r'\1 brave'),
             (r'\b(?:termeenal|tar\s*minal|terminel)\b', 'terminal'),
             (r'\b(?:worship|what\s*sap|watts\s*app|what\'?s\s*app|whatasapp|what\s*s\s*up\s*(?=(?:call|message)))\b', 'whatsapp'),
             (r'\b(?:telecom|intel\s*gam|tele\s*gram|teli\s*gram|\btg\b)\b', 'telegram'),
@@ -2106,6 +2169,201 @@ class VoiceEngine:
         self._online_voice_retry_after = time.time() + 60
         logger.warning(f"Online voice too slow or unavailable ({type(error).__name__}) — using the Mac's voice for a minute")
 
+    # ── Pre-rendered clips: short fixed phrases play instantly, with no network ──
+
+    def _clip_voices(self) -> List[Tuple[str, Any]]:
+        """Voices that can render clips, best first: the online voice (when in use), then the Mac's."""
+        voices = []
+        if Config.TTS_ENGINE == "edge-tts" and self._edge_available():
+            def edge(text: str, stem: str) -> str:
+                if not self._use_online_voice():
+                    raise RuntimeError("online voice resting")
+                try:
+                    self._synthesize_edge(text, stem + ".mp3")
+                except Exception as e:
+                    self._online_voice_failed(e)
+                    raise
+                return stem + ".mp3"
+            voices.append((f"edge:{Config.VOICE_NAME}:{Config.TTS_RATE}", edge))
+
+        def mac(text: str, stem: str) -> str:
+            subprocess.run(["say", "-v", Config.TTS_FALLBACK_VOICE, "-r", str(Config.VOICE_RATE),
+                            "-o", stem + ".aiff", text],
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+            return stem + ".aiff"
+        voices.append((f"say:{Config.TTS_FALLBACK_VOICE}:{Config.VOICE_RATE}", mac))
+        return voices
+
+    def warm_phrases(self, phrases: List[str]):
+        """Render clips for the fixed phrases in the background (first launch, or a new voice)."""
+        if self.phrases is not None:
+            self.phrases.warm(phrases)
+
+    def set_barge_in(self, on: bool):
+        self.barge_in = bool(on)
+
+    def _play(self, cmd: List[str], timeout: Optional[float] = None) -> None:
+        """Play a sound and wait; "stop" or quitting can cut it off (see stop_all_audio)."""
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        with self._audio_lock:
+            self._audio_procs.add(proc)
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        finally:
+            with self._audio_lock:
+                self._audio_procs.discard(proc)
+
+    def _playing(self) -> List[subprocess.Popen]:
+        with self._audio_lock:
+            procs = list(self._audio_procs)
+        if self._tts_proc is not None and self._tts_proc not in procs:
+            procs.append(self._tts_proc)
+        return [p for p in procs if p.poll() is None]
+
+    def stop_all_audio(self) -> bool:
+        """Silence everything Aven is playing right now — speech, clips, the eye-rest count."""
+        self._tts_gen += 1          # a sentence still being synthesised won't start
+        stopped = False
+        for proc in self._playing():
+            try:
+                proc.terminate()
+                stopped = True
+            except Exception:
+                continue
+            try:
+                os.kill(proc.pid, signal.SIGCONT)   # a paused player only dies once it runs again
+            except Exception:
+                pass
+        self._paused_at = 0.0
+        return stopped
+
+    # ── Barge-in: pause the moment you speak over Aven, then decide ──
+
+    PAUSE_LIMIT = 2.5   # never leave Aven frozen if the check gets lost
+
+    def pause_audio(self) -> bool:
+        """Freeze what's playing (instant, mid-word) while a possible "stop" is checked."""
+        procs = self._playing()
+        if not procs or self._paused_at:
+            return False
+        for proc in procs:
+            try:
+                os.kill(proc.pid, signal.SIGSTOP)
+            except Exception:
+                pass
+        self._paused_at = time.time()
+        paused_at = self._paused_at
+        threading.Timer(self.PAUSE_LIMIT, lambda: self._paused_at == paused_at and self.resume_audio()).start()
+        return True
+
+    def resume_audio(self) -> bool:
+        """Carry on talking from where it paused (it wasn't a "stop")."""
+        if not self._paused_at:
+            return False
+        paused_for = time.time() - self._paused_at
+        self._paused_at = 0.0
+        ref = self._ref
+        if ref is not None:
+            ref["t0"] += paused_for          # keep the echo reference in step with the sound
+        for proc in self._playing():
+            try:
+                os.kill(proc.pid, signal.SIGCONT)
+            except Exception:
+                pass
+        return True
+
+    # ── Echo reference: how loud the sound Aven is playing is, frame by frame ──
+
+    REF_LATENCY = 0.08  # from starting afplay to the sound reaching the mic
+
+    def _envelope(self, path: str) -> Optional["np.ndarray"]:
+        cached = self._envelopes.get(path)
+        if cached is not None:
+            return cached
+        fd, tmp = tempfile.mkstemp(suffix=".wav")
+        os.close(fd)
+        try:
+            subprocess.run(["afconvert", "-f", "WAVE", "-d", f"LEI16@{Config.SAMPLE_RATE}", "-c", "1", path, tmp],
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+            import wave
+            with wave.open(tmp, "rb") as w:
+                a = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32)
+            n = len(a) // Config.CHUNK_SIZE
+            env = np.sqrt(np.mean(a[: n * Config.CHUNK_SIZE].reshape(n, Config.CHUNK_SIZE) ** 2, axis=1))
+            if self.phrases is not None and str(path).startswith(str(self.phrases.folder)):
+                self._envelopes[path] = env          # clips are played again and again
+            return env
+        except Exception as e:
+            logger.debug(f"No echo reference for {path}: {e}")
+            return None
+        finally:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+    def _start_reference(self, path: str) -> None:
+        ref = {"t0": time.time(), "env": None}
+        self._ref = ref
+        cached = self._envelopes.get(path)
+        if cached is not None:
+            ref["env"] = cached
+            return
+
+        def load():
+            ref["env"] = self._envelope(path)
+        threading.Thread(target=load, name="echo-ref", daemon=True).start()
+
+    def _end_reference(self) -> None:
+        self._ref = None
+
+    def reference_level(self, now: Optional[float] = None) -> Optional[float]:
+        """Loudest sound Aven played in the last ~0.25 s (the echo the mic may still be hearing)."""
+        ref = self._ref
+        if ref is None or ref["env"] is None:
+            return None
+        fs = Config.CHUNK_SIZE / Config.SAMPLE_RATE
+        i = int(((now or time.time()) - ref["t0"] - self.REF_LATENCY) / fs)
+        env = ref["env"]
+        lo, hi = max(0, i - 8), min(len(env), i + 3)
+        return float(env[lo:hi].max()) if hi > lo else 0.0
+
+    def play_phrase(self, text: str, wait: bool = True, gate_mic: bool = True) -> bool:
+        """Say a short fixed phrase from its pre-rendered clip — instant, exact timing.
+
+        gate_mic=False keeps the microphone open while it plays (the eye-rest count, so "stop"
+        is heard). Without a clip yet, it falls back to normal speech.
+        """
+        text = text.strip()
+        clip = self.phrases.get(text) if self.phrases is not None else None
+        if clip is None:
+            return self.speak_sync(text) if wait else self.speak(text, force=True)
+        if gate_mic:
+            now = time.time()
+            self._last_spoken = {"text": text, "time": now, "end": now}
+            self.is_speaking.set()     # before returning, so not one mic frame of the clip is recorded
+
+        def play():
+            try:
+                if gate_mic:
+                    self._start_reference(clip)
+                self._play(["afplay", clip], timeout=30)
+            except Exception as e:
+                logger.error(f"Clip playback error: {e}")
+            finally:
+                if gate_mic:
+                    self._end_reference()
+                    self.is_speaking.clear()
+                    self._last_spoken["end"] = time.time()
+                    self._mute_until = time.time() + 0.15   # a local clip ends exactly: a short tail is enough
+        if wait:
+            play()
+        else:
+            threading.Thread(target=play, name="clip", daemon=True).start()
+        return True
+
     def speak(self, text: str, force: bool = False) -> bool:
         text = text.strip()
         if not text:
@@ -2132,7 +2390,10 @@ class VoiceEngine:
                     self._tts_proc.wait()
                 try:
                     play_cmd = None
-                    if self._use_online_voice():
+                    clip = self.phrases.get(text) if self.phrases is not None else None
+                    if clip:
+                        play_cmd = ["afplay", clip]      # a fixed phrase (reminder, greeting): no synthesis wait
+                    elif self._use_online_voice():
                         tmp_file = os.path.join(
                             tempfile.gettempdir(),
                             f"aven_tts_{os.getpid()}_{time.time_ns()}.mp3",
@@ -2148,10 +2409,13 @@ class VoiceEngine:
                         play_cmd = self._say_cmd(text, Config.TTS_FALLBACK_VOICE, Config.VOICE_RATE)
                     # Mic is deaf only while sound plays — not during the online voice synthesis
                     self.is_speaking.set()
+                    if play_cmd[0] == "afplay":
+                        self._start_reference(play_cmd[-1])
                     self._tts_proc = subprocess.Popen(
                         play_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                     )
                     self._tts_proc.wait()
+                    self._end_reference()
                 except Exception as e:
                     logger.error(f"TTS error: {e}")
                 finally:
@@ -2169,15 +2433,7 @@ class VoiceEngine:
 
     def stop_speaking(self) -> bool:
         """Cut the current sentence short ("stop", "never mind")."""
-        self._tts_gen += 1          # a sentence still being synthesised won't start
-        proc = self._tts_proc
-        if proc and proc.poll() is None:
-            try:
-                proc.terminate()
-                return True
-            except Exception:
-                pass
-        return False
+        return self.stop_all_audio()
 
     def chime(self):
         """Instant "I'm listening / done" sound — no speech delay, mic back on in 0.3s."""
@@ -2205,19 +2461,15 @@ class VoiceEngine:
                 try:
                     self._synthesize_edge(text, tmp_file)
                     self.is_speaking.set()
-                    subprocess.run(
-                        ["afplay", tmp_file], check=False,
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    )
+                    self._start_reference(tmp_file)
+                    self._play(["afplay", tmp_file])
+                    self._end_reference()
                     played = True
                 except Exception as e:
                     self._online_voice_failed(e)
             if not played:
                 self.is_speaking.set()
-                subprocess.run(
-                    self._say_cmd(text, Config.TTS_FALLBACK_VOICE, Config.VOICE_RATE),
-                    check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                )
+                self._play(self._say_cmd(text, Config.TTS_FALLBACK_VOICE, Config.VOICE_RATE))
             return True
         except Exception as e:
             logger.error(f"TTS sync error: {e}")
@@ -2260,12 +2512,33 @@ class VoiceEngine:
         if muted:
             self.level = 0.0
 
-    def start_listening(self, main_callback, confirmation_callback=None):
+    _INTERRUPT_PROMPT = "Stop. Aven, stop. Stop talking. Quit."
+
+    def _interrupt_worker(self, pieces: "queue.Queue[bytes]"):
+        """Transcribe short phrases heard over Aven's own voice and hand them to the interrupt callback."""
+        while self.is_listening:
+            audio = pieces.get()
+            try:
+                spoken = self._last_spoken.get("text", "")
+                # Mostly Aven's own voice from the speakers: kept out of the Logs page's main view
+                text = self.transcribe(audio, log_kind="background", prompt=self._INTERRUPT_PROMPT)
+                if text and self._interrupt_cb:
+                    self._interrupt_cb(text, spoken)
+            except Exception as e:
+                logger.debug(f"Interrupt check failed: {e}")
+            finally:
+                self.resume_audio()        # not a stop: carry on (a stopped sound is gone already)
+
+    def start_listening(self, main_callback, confirmation_callback=None, interrupt_callback=None):
         if not pyaudio:
             raise RuntimeError("pyaudio not installed")
         self.is_listening    = True
         self._main_cb        = main_callback
         self._confirmation_cb = confirmation_callback
+        self._interrupt_cb   = interrupt_callback
+        interrupts: "queue.Queue[bytes]" = queue.Queue(maxsize=1)
+        if interrupt_callback is not None:
+            threading.Thread(target=self._interrupt_worker, args=(interrupts,), daemon=True, name="interrupt").start()
 
         def _dispatch(audio: bytes):
             if self._use_confirmation.is_set() and self._confirmation_cb:
@@ -2288,9 +2561,15 @@ class VoiceEngine:
                     )
                     logger.info(f"🎤 Microphone active ({'Silero VAD' if self.vad else 'energy'} speech detection)")
                     seg = UtteranceSegmenter(self.vad)
+                    seg_quick = False
+                    over_voice = OverVoiceListener()     # "stop" / "quit" said over Aven's own voice
                     muted = False
 
                     while self.is_listening and not self.mic_muted:
+                        if self.barge_in != seg_quick:
+                            # Barge-in cuts speech into short pieces so a "stop" gets through between clips
+                            seg_quick = self.barge_in
+                            seg = UtteranceSegmenter(self.vad, **(UtteranceSegmenter.QUICK if seg_quick else {}))
                         data = stream.read(Config.CHUNK_SIZE, exception_on_overflow=False)
                         # 0..1 loudness for the UI orb (smoothed)
                         frame = np.frombuffer(data, dtype=np.int16).astype(np.float32)
@@ -2299,12 +2578,25 @@ class VoiceEngine:
                             self.hearing = True
                         self.level = 0.7 * getattr(self, "level", 0.0) + 0.3 * min(rms, 1.0)
                         if self.is_speaking.is_set() or time.time() < self._mute_until:
-                            # Never record Jarvis's own voice
+                            # Aven's own voice is never taken as a command…
                             if not muted:
                                 seg.reset()
+                                over_voice.reset()
                                 muted = True
+                            # …but a "stop" / "quit" said over it is
+                            if self._interrupt_cb is not None and self.is_speaking.is_set():
+                                burst = over_voice.feed(data, self.reference_level())
+                                if over_voice.burst_started:
+                                    self.pause_audio()       # you started talking: Aven goes quiet at once
+                                if burst:
+                                    try:
+                                        interrupts.put_nowait(burst)
+                                    except queue.Full:
+                                        self.resume_audio()
                             continue
-                        muted = False
+                        if muted:
+                            seg.reset()          # the VAD state was used for the over-voice pieces
+                            muted = False
                         audio = seg.feed(data)
                         if audio:
                             _dispatch(audio)
@@ -2323,6 +2615,88 @@ class VoiceEngine:
         threading.Thread(target=mic_loop, daemon=True, name="mic_loop").start()
 
 
+class OverVoiceListener:
+    """Picks out a word said over Aven's own voice ("stop", "quit").
+
+    While Aven talks, the mic hears it from the speakers. Aven knows what it is playing (the
+    `reference`: its sound's loudness frame by frame), learns how loud that comes back through the
+    mic, and flags a burst only when the mic is clearly louder than that expected echo — your voice,
+    not its own. Without a reference (the Mac's fallback voice) it compares with the echo's recent
+    level instead. The ~0.9 s around a burst is returned for transcription.
+    """
+    RATIO = 1.8          # no reference: louder than the echo's 80th-percentile level by this much…
+    REF_RATIO = 1.4      # with a reference: louder than the expected echo by this much…
+    FRAMES = 3           # …for ~100 ms in a row
+    BEFORE = 0.25        # seconds kept from before the burst (the start of the word)
+    AFTER = 0.6          # "stop" is ~0.4 s: transcribe as soon as it can be over
+    WARMUP = 10          # frames of echo needed before judging (~0.3 s)
+
+    def __init__(self):
+        fs = Config.CHUNK_SIZE / Config.SAMPLE_RATE
+        self._fs = fs
+        self._levels: deque = deque(maxlen=int(1.5 / fs))
+        self._gains: deque = deque(maxlen=int(2.0 / fs))
+        self._recent: deque = deque(maxlen=int(self.BEFORE / fs) + self.FRAMES)
+        self.reset()
+
+    def reset(self):
+        self._levels.clear()
+        self._gains.clear()
+        self._recent.clear()
+        self._run = 0
+        self._capture: Optional[List[bytes]] = None
+        self._left = 0
+        self._cooldown = 0
+        self.burst_started = False      # set on the frame a burst is first detected (to pause Aven)
+
+    def _floor(self, reference: Optional[float]) -> Optional[float]:
+        """The level the mic must beat to count as you speaking, or None while still learning."""
+        quiet = float(Config.SILENCE_THRESHOLD)
+        if reference is not None:
+            if len(self._gains) < self.WARMUP:
+                return None              # still learning how loud Aven's own voice comes back
+            # High end of the learned echo/sound ratios: the window's loudest sound overstates
+            # the echo right after a loud word, so a median would expect too little echo
+            gain = float(np.percentile(self._gains, 90))
+            return max(self.REF_RATIO * gain * reference, quiet)
+        if len(self._levels) >= self.WARMUP:
+            return max(float(np.percentile(self._levels, 80)) * self.RATIO, quiet)
+        return None
+
+    def feed(self, data: bytes, reference: Optional[float] = None) -> Optional[bytes]:
+        """One 32 ms frame (plus, if known, the loudness Aven is playing right now, ~0..32768).
+
+        Returns the audio around a burst once it's complete.
+        """
+        self.burst_started = False
+        samples = np.frombuffer(data, dtype=np.int16).astype(np.float32)
+        level = float(np.sqrt(np.mean(samples * samples))) if samples.size else 0.0
+        self._recent.append(data)
+        if self._capture is not None:
+            self._capture.append(data)
+            self._left -= 1
+            if self._left > 0:
+                return None
+            out, self._capture = b"".join(self._capture), None
+            self._cooldown = int(0.5 / self._fs)
+            return out
+        if self._cooldown:
+            self._cooldown -= 1
+        else:
+            floor = self._floor(reference)
+            if floor is not None:
+                self._run = self._run + 1 if level > floor else 0
+                if self._run >= self.FRAMES:
+                    self._capture, self._left, self._run = list(self._recent), int(self.AFTER / self._fs), 0
+                    self.burst_started = True
+                    return None
+        self._levels.append(level)
+        # Learn how loud Aven's sound comes back through the mic (only while it is clearly playing)
+        if reference is not None and reference > 300 and not self._run:
+            self._gains.append(level / reference)
+        return None
+
+
 class UtteranceSegmenter:
     """Turns a stream of 32ms int16 mic frames into complete spoken commands.
 
@@ -2333,13 +2707,17 @@ class UtteranceSegmenter:
     - Trailing silence trimmed → Whisper doesn't hallucinate on dead air.
     """
 
-    def __init__(self, vad: Optional["StreamingVAD"] = None):
+    # Barge-in mode (the eye-rest count): short pieces, so "stop" is heard within about a second
+    QUICK = {"end_silence": 0.3, "max_seconds": 2.5}
+
+    def __init__(self, vad: Optional["StreamingVAD"] = None,
+                 end_silence: Optional[float] = None, max_seconds: Optional[float] = None):
         self.vad = vad
         self._vad_fail_n = 0
         fs = Config.CHUNK_SIZE / Config.SAMPLE_RATE
         self.pre_roll_n   = max(4, int(Config.PRE_ROLL_SECONDS / fs))
-        self.end_silence_n = max(8, int(Config.END_SILENCE_SECONDS / fs))
-        self.max_frames   = int(Config.MAX_UTTERANCE_SECONDS / fs)
+        self.end_silence_n = max(8, int((end_silence or Config.END_SILENCE_SECONDS) / fs))
+        self.max_frames   = int((max_seconds or Config.MAX_UTTERANCE_SECONDS) / fs)
         self.min_speech_n = max(3, int(Config.MIN_UTTERANCE_SECONDS / fs))
         self.tail_keep_n  = int(0.85 / fs)
         self.noise_floor  = float(Config.SILENCE_THRESHOLD) * 0.5
@@ -2579,10 +2957,13 @@ class ProactiveAssistant:
         "Sir, Python's debugger (pdb) is your best friend for tricky bugs.",
     ]
 
-    def __init__(self, voice: VoiceEngine, get_last_activity, is_mic_on=None):
+    def __init__(self, voice: VoiceEngine, get_last_activity, is_mic_on=None, is_busy=None):
         self.voice = voice
         self.get_last_activity = get_last_activity
         self.is_mic_on = is_mic_on or (lambda: True)
+        # True while you're talking with Aven (listening, answering, working): reminders wait
+        self.is_busy = is_busy or (lambda: False)
+        self.eye_rest = eye_rest.EyeRestRoutine(voice) if eye_rest else None
         self.is_running = False
         now = time.time()
         self._last_proactive = now
@@ -2629,21 +3010,19 @@ class ProactiveAssistant:
                 logger.error(f"Proactive error: {e}")
             time.sleep(Config.PROACTIVE_INTERVAL)
 
-    @staticmethod
-    def _notify(title: str, msg: str):
+    def busy(self) -> bool:
+        """Aven is mid-conversation, listening, talking or running the eye-rest count."""
+        if self.voice.is_speaking.is_set() or (self.eye_rest is not None and self.eye_rest.active):
+            return True
         try:
-            safe_msg = msg.replace('"', '\\"')
-            safe_title = title.replace('"', '\\"')
-            subprocess.run(
-                ["osascript", "-e", f'display notification "{safe_msg}" with title "{safe_title}"'],
-                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3
-            )
+            return bool(self.is_busy())
         except Exception:
-            pass
+            return False
 
     def _check(self):
-        # Wait if Jarvis is currently speaking so reminders never cut off ongoing speech
-        if self.voice.is_speaking.is_set():
+        # Never talk over a conversation: a due reminder waits (its timer isn't reset) and
+        # is said as soon as Aven is free again
+        if self.busy():
             return
 
         now = time.time()
@@ -2669,12 +3048,14 @@ class ProactiveAssistant:
             self._last_eye_reminder = now
         elif (now - self._last_eye_reminder) >= Config.EYE_REMINDER_MINUTES * 60:
             self._last_eye_reminder = now
-            self._remind("👀 Rest Your Eyes", random.choice(self._EYE_MSGS))
+            self.rest_eyes()
             return
 
-        # 4. Daily news briefing — once per day, after NEWS_BRIEFING_TIME
+        # 4. Daily briefing — once per day, after NEWS_BRIEFING_TIME: today's schedule,
+        #    priority emails, then the news
         if Config.NEWS_BRIEFING_ENABLED and self._news_due():
-            self._say(SystemControl.get_news_briefing(Config.NEWS_TOPICS or SystemControl.DAILY_NEWS_TOPIC))
+            self._last_proactive = time.time()
+            threading.Thread(target=lambda: self._say(self.daily_briefing()), name="daily-briefing", daemon=True).start()
             return
 
         # 5. If Microphone is OFF → remind every N minutes that mic is off
@@ -2707,19 +3088,37 @@ class ProactiveAssistant:
         "You've been at it for a while, Boss. Take five minutes to rest and move around.",
         "Quick break time, Boss. A short walk will recharge you.",
     ]
-    _EYE_MSGS = [
-        "Rest your eyes, Boss. Look at something 20 feet away for 20 seconds.",
-        "Eye break, Boss. Look away from the screen for a moment and blink a few times.",
-    ]
+    @classmethod
+    def phrases(cls) -> List[str]:
+        """Everything a reminder can say, so its clip is ready and it plays with no delay."""
+        lines = cls._IDLE_MSGS + cls._MIC_OFF_MSGS + cls._WATER_MSGS + cls._LATE_MSGS + cls._BREAK_MSGS
+        return lines + (eye_rest.phrases() if eye_rest else [])
+
+    def rest_eyes(self) -> bool:
+        """The 20-20-20 break: spoken intro, a counted 20 seconds ("stop" mutes the count), finish line."""
+        self._last_proactive = time.time()
+        if self.eye_rest is None:
+            self._say("Time to rest your eyes. Look 20 feet away for 20 seconds.")
+            return True
+        return self.eye_rest.start()
 
     def _remind(self, title: str, msg: str):
-        """A timed reminder: always a notification, spoken too unless turned off."""
-        self._notify(title, msg)
-        if Config.REMINDERS_SPEAK:
-            self._say(msg)
-        else:
-            logger.info(f"🤖 Proactive (silent): {msg}")
-            self._last_proactive = time.time()
+        """A timed reminder: spoken at once (no notification banner); the panel log shows it too."""
+        logger.info(f"⏰ {title}")
+        self._say(msg)
+
+    def daily_briefing(self) -> str:
+        """Today's calendar and priority emails (when Google is connected), then the news."""
+        parts = []
+        if google_briefing is not None:
+            try:
+                agenda = google_briefing.spoken_summary()
+                if agenda:
+                    parts.append(agenda)
+            except Exception as e:
+                logger.warning(f"Calendar/email briefing failed: {e}")
+        parts.append(SystemControl.get_news_briefing(Config.NEWS_TOPICS or SystemControl.DAILY_NEWS_TOPIC))
+        return " ".join(parts)
 
     NEWS_LAUNCH_GRACE = 180  # never talk over the user right after Aven starts
 
@@ -4446,6 +4845,8 @@ class CommandProcessor:
         self.files           = file_manager
         self.web             = web_agent
         self.scheduler       = scheduler
+        # OpenJarvis CLI for heavy jobs: nothing runs until a request needs it
+        self.openjarvis      = openjarvis.OpenJarvis(get_llm) if openjarvis is not None else None
         # Agentic engine (set by Jarvis once the tools exist)
         self.agent           = None
         self.agent_async     = False      # True: long agent runs happen off the listening thread
@@ -4620,6 +5021,11 @@ class CommandProcessor:
                 self.shell.kill_running()
             except Exception:
                 pass
+        if self.openjarvis is not None and self.openjarvis.cancel():
+            stopped = True
+        eyes = getattr(self.proactive, "eye_rest", None)
+        if eyes is not None and eyes.hush():
+            stopped = True
         self.voice.chime()
         self.gui.log_message("Stopped." if stopped else "Nothing to stop.", "JARVIS")
         self.gui.set_status("IDLE", "#00FFFF")
@@ -4957,8 +5363,100 @@ class CommandProcessor:
             _, msg = DiscordAndCallAgent.cut_call(intent.platform)
             self.gui.log_message(f"☎️ {msg}", "JARVIS")
             self.voice.speak(msg)
+        elif a == "openjarvis":
+            self._handle_openjarvis(intent)
         else:
             self._handle_chat(raw, intent)
+
+    # ── OpenJarvis (heavy jobs, on demand) ───────────────────
+
+    def _handle_openjarvis(self, intent: Intent):
+        """Hand a heavy job to the local OpenJarvis CLI and speak a short summary when it's done."""
+        oj, job = self.openjarvis, intent.data
+        if oj is None or job is None:
+            self._handle_chat(intent.raw, Intent(action="chat", query=intent.raw, raw=intent.raw))
+            return
+        if not Config.OPENJARVIS_ENABLED:
+            self.voice.speak("OpenJarvis is switched off, Boss. Turn it on in Settings, under OpenJarvis.")
+            return
+        if not openjarvis.is_installed():
+            self.gui.log_message(f"Install OpenJarvis: {openjarvis.INSTALL_COMMAND}", "SYS")
+            self.voice.speak("OpenJarvis isn't installed yet, Boss. Settings, OpenJarvis, shows the one-line install.")
+            return
+        if oj.busy:
+            self.voice.speak("OpenJarvis is still working on your last request, Boss. Say stop to cancel it.")
+            return
+        approve = False
+        if job.kind == "ask" and job.agent == openjarvis.AGENT_CODE:
+            approve = self._ask_confirm("OpenJarvis will write and run code on your Mac for this. Go ahead, Boss?")
+            if not approve:
+                self.voice.speak("Okay, I won't run it.")
+                return
+        if not job.query and job.kind == "ask":
+            self.voice.speak("What should I ask OpenJarvis, Boss?")
+            return
+
+        def work() -> str:
+            if job.kind == "doctor":
+                res = oj.doctor()
+            elif job.kind == "cli":
+                res = oj.run(job.args)
+            else:
+                res = oj.ask(job.query, agent=job.agent, approve_tools=approve)
+            full = res.output or ("Done." if res.ok else "OpenJarvis didn't return anything.")
+            self._save_openjarvis_answer(intent.raw, full)
+            self.gui.log_message(f"🤖 OpenJarvis:\n{full}", "JARVIS")
+            spoken = self._speakable_summary(full)
+            return spoken if res.ok else f"OpenJarvis hit a problem, Boss. {spoken}"
+
+        label = {"deep_research": "deep research", "native_openhands": "a script"}.get(job.kind == "ask" and job.agent, "the request")
+        # Always in the background: a long job must not hold up the next voice command. When the
+        # request was typed, the capture voice speaks the answer aloud once it arrives.
+        self.gui.log_message(f"🤖 Handing {label} to OpenJarvis ({oj.status()['brain']})", "SYS")
+        self.voice.speak(f"On it, Boss. OpenJarvis is doing {label}. I'll tell you when it's done.")
+        voice = self.voice
+
+        def background():
+            self.gui.set_status("WORKING", "#FF9900")
+            reply = work()
+            self.gui.set_status("SPEAKING", "#FF00FF")
+            voice.speak(reply, force=True)
+            self.gui.set_status("IDLE", "#00FFFF")
+        threading.Thread(target=background, name="openjarvis", daemon=True).start()
+
+    @staticmethod
+    def _save_openjarvis_answer(request: str, text: str):
+        try:
+            path = app_config.user_data_path("openjarvis/last_answer.md")
+            path.write_text(f"# {request}\n\n{text}\n", encoding="utf-8")
+        except OSError:
+            pass
+
+    @staticmethod
+    def _speakable_summary(text: str, limit: int = 450) -> str:
+        """A long report becomes a few spoken sentences (the full text stays in the panel)."""
+        plain = re.sub(r"```.*?```", " ", text, flags=re.DOTALL)
+        plain = re.sub(r"[#*_>`|]+", " ", plain)
+        plain = re.sub(r"\[(.*?)\]\([^)]*\)", r"\1", plain)
+        plain = re.sub(r"https?://\S+", "", plain)
+        plain = " ".join(plain.split())
+        if len(plain) <= limit:
+            return plain
+        llm = get_llm() if get_llm else None
+        if llm and llm.is_available:
+            try:
+                summary = llm.generate(
+                    prompt="Summarise this result in at most 3 short spoken sentences, using only what it says:\n\n"
+                           + plain[:6000],
+                    system_prompt="You turn reports into brief spoken summaries for a voice assistant. No markdown.",
+                    temperature=0.2, max_tokens=180,
+                ).strip()
+                if summary:
+                    return summary + " The full answer is in Aven's panel."
+            except Exception as e:
+                logger.warning(f"OpenJarvis summary failed: {e}")
+        sentences = re.split(r"(?<=[.!?])\s+", plain)
+        return " ".join(sentences[:3])[:limit] + " The full answer is in Aven's panel."
 
     # ── Message Handler ──────────────────────────────────────
 
@@ -5192,8 +5690,10 @@ class CommandProcessor:
             self._last_app = app_to_open
             self.voice.speak(f"Opening {app_to_open}, Boss.")
         else:
-            self.voice.speak(f"Couldn't find app {target}. Searching for it on Google, Boss.")
-            webbrowser.open(f"https://www.google.com/search?q={urllib.parse.quote(target)}")
+            # Not on this Mac: say so plainly, and open a search to download it
+            self.gui.log_message(f"⚠️ {app_to_open} isn't installed on this Mac", "SYS")
+            self.voice.speak(f"{app_to_open} isn't installed on this Mac, Boss. I've opened a search so you can download it.")
+            webbrowser.open(f"https://www.google.com/search?q={urllib.parse.quote(app_to_open + ' download mac')}")
 
     def _handle_quit_app(self, intent: Intent):
         target = intent.app_name or intent.query or ""
@@ -5241,6 +5741,9 @@ class CommandProcessor:
     def _handle_quit(self):
         # Quit right away: a confirmation question + spoken goodbye made this take 5-15s
         logger.info("Shutdown by voice")
+        real_voice = getattr(self.voice, "_real", self.voice)
+        if hasattr(real_voice, "stop_all_audio"):
+            real_voice.stop_all_audio()
         self.voice.chime()
         time.sleep(0.2)
         self.gui._on_close()
@@ -5675,6 +6178,7 @@ class Jarvis:
             self.voice,
             get_last_activity=lambda: self.last_activity,
             is_mic_on=lambda: self._mic_on,
+            is_busy=self._in_conversation,
         )
 
         # ── v5.0 Agents ──────────────────────────────────────
@@ -5852,9 +6356,37 @@ class Jarvis:
         else:
             self.gui.log_message("Message monitor not active", "SYS")
 
+    # Heard over Aven's own voice. Words Aven is saying itself don't count, so its sentence
+    # "say stop to cancel it" can never stop it.
+    _STOP_WORDS = frozenset(["stop", "cancel", "enough", "quiet", "shush", "hush", "silence", "shut",
+                             # "stop" as Whisper writes it when Aven's voice is mixed in (seen in logs)
+                             "stoss", "stob", "stopp", "stup", "staap", "stap", "istop", "estop", "stops"])
+    _QUIT_WORDS = frozenset(["quit", "exit"])
+    _INTERRUPT_FILLER = frozenset(["hey", "ok", "okay", "please", "aven", "the", "app", "it", "that", "now",
+                                   "talking", "be", "up", "down", "never", "mind"])
+
+    def _on_interrupt(self, text: str, spoken: str = ""):
+        """Something said while Aven was talking: "stop" cuts it off, "quit" quits at once."""
+        if not self._mic_on:
+            return
+        norm = lambda t: re.sub(r"[^a-z ]+", " ", (t or "").lower()).split()
+        own = set(norm(spoken))
+        words = norm(text)
+        said = [w for w in words if w not in own]          # the echo of Aven's sentence removed
+        if not said:
+            return
+        if any(w in self._QUIT_WORDS for w in said) and set(said) <= self._QUIT_WORDS | self._INTERRUPT_FILLER:
+            logger.info(f"🛑 Heard '{text}' while speaking — quitting")
+            self.voice.stop_all_audio()
+            self.processor._handle_quit()
+        elif any(w in self._STOP_WORDS for w in said) or " ".join(said) in ("never mind", "nevermind"):
+            logger.info(f"🛑 Heard '{text}' while speaking — stopping")
+            self.processor._stop_everything()
+
     def _on_quit_from_menu(self):
         """Called when Quit is clicked in menu bar — quits at once (no spoken goodbye)."""
         logger.info("Shutdown from menu bar")
+        self.voice.stop_all_audio()   # the sound player is its own process: it would keep talking after Aven
         llm = get_llm() if get_llm else None
         if llm is not None and hasattr(llm, "shutdown"):
             llm.shutdown()  # never leave the offline brain running after Aven quits
@@ -5887,6 +6419,33 @@ class Jarvis:
         # Off the scheduler thread, so one long task never delays other reminders
         threading.Thread(target=run, name="scheduled-command", daemon=True).start()
 
+    # Said the moment "Hey Aven" is heard on its own (pre-rendered clips, so there's no wait)
+    WAKE_ACKS = ("Yes, Boss?", "Listening, Sir.", "I'm here, Boss.", "Go ahead.")
+
+    def _acknowledge_wake(self):
+        """A short spoken "Yes, Boss?" — only from a ready clip; until then the instant chime."""
+        phrase = random.choice(self.WAKE_ACKS)
+        phrases = getattr(self.voice, "phrases", None)
+        if phrases is not None and phrases.get(phrase):
+            self.voice.play_phrase(phrase, wait=False)   # mic is gated while it plays, then opens at once
+        else:
+            self.voice.chime()
+
+    def _in_conversation(self) -> bool:
+        """True while Aven is listening for, working on or answering a command (reminders wait)."""
+        agent = getattr(self.processor, "agent", None) if hasattr(self, "processor") else None
+        if agent is not None and getattr(agent, "busy", False):
+            return True
+        oj = getattr(getattr(self, "processor", None), "openjarvis", None)
+        if (oj is not None and oj.busy) or self._pending_text:
+            return True
+        return self.active_mode and self._awake()
+
+    def _fixed_phrases(self) -> List[str]:
+        """Every fixed line Aven says unprompted — rendered once so each plays instantly."""
+        return [*self.WAKE_ACKS, *ProactiveAssistant.phrases(),
+                "Microphone on, Boss.", "Microphone off, Boss.", self._time_greeting()]
+
     def _on_reminder(self, data: dict):
         """Callback when a scheduled reminder fires."""
         msg = data.get("message", "You have a reminder, Boss.")
@@ -5905,6 +6464,7 @@ class Jarvis:
         self.voice.speak(greeting)
         self.gui.log_message(greeting, "JARVIS")
 
+        self.voice.warm_phrases(self._fixed_phrases())
         self.monitor.start()
         self.proactive.start()
         if self.scheduler:
@@ -5914,13 +6474,16 @@ class Jarvis:
         self.voice.start_listening(
             main_callback=self.main_queue.put,
             confirmation_callback=self.processor.on_confirmation_audio,
+            interrupt_callback=self._on_interrupt,
         )
 
         self.gui.set_status("IDLE")
         threading.Thread(target=self._main_loop, daemon=True, name="main_loop").start()
 
     def activate(self):
-        """Global shortcut: wake Aven without needing "Hey Aven"."""
+        """Global shortcut: wake Aven without needing "Hey Aven" — and cut off whatever it is saying."""
+        if self.voice.stop_all_audio():
+            logger.info("🛑 Shortcut pressed while speaking — stopped")
         if not self._mic_on:
             self._on_mic_toggle(True)
         self.active_mode = True
@@ -5972,6 +6535,14 @@ class Jarvis:
                     self.gui.set_status("LISTENING" if self._awake() else "IDLE")
                     continue
 
+                # ── Eye-rest count running: "stop" / "Aven, stop" mutes the numbers (no wake word needed) ──
+                eyes = self.proactive.eye_rest
+                if eyes is not None and eyes.counting_aloud and eye_rest.is_stop(text):
+                    eyes.hush()
+                    self.gui.log_message("Count muted — I'll tell you when the 20 seconds are up.", "JARVIS")
+                    self.gui.set_status("LISTENING" if self._awake() else "IDLE")
+                    continue
+
                 if self.voice.should_ignore(text):
                     self.gui.set_status("LISTENING" if self._awake() else "IDLE")
                     continue
@@ -6015,6 +6586,9 @@ class Jarvis:
                     self.gui.set_status("LISTENING")
                     continue
 
+                if voice_history is not None:
+                    # Settings → My voice: keep the recording and what was understood (only when switched on)
+                    threading.Thread(target=voice_history.save, args=(audio, text), name="voice-history", daemon=True).start()
                 self._handle_text(text)
 
             except Exception as e:
@@ -6097,7 +6671,9 @@ class Jarvis:
         if has_wake and not cmd:
             self.active_mode = True
             self.active_since = time.time()
-            self.voice.chime()  # a spoken "Yes Boss" kept the mic deaf and swallowed the command
+            # A pre-rendered clip (~0.7 s) — synthesising "Yes Boss" live kept the mic deaf for
+            # 1-2 s and swallowed the command
+            self._acknowledge_wake()
             self.gui.set_status("LISTENING")
             return
 

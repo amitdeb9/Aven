@@ -40,6 +40,12 @@
     $("#btn-mic").title = micOn ? "Mute microphone" : "Unmute microphone";
   }
 
+  async function renderOpenJarvis(api) {
+    const st = await api.openjarvis_status();
+    $("#oj-sub").textContent = !st.installed ? "Not installed — click to set up"
+      : st.busy ? "Working on a task…" : st.enabled ? "On · say “ask Jarvis to …”" : "Installed · off";
+  }
+
   function renderBrain() {
     if (!brain) return;
     const name = brain.active_model_name;
@@ -81,11 +87,12 @@
     $("#btn-settings").onclick = () => api.open_settings("general");
     $("#btn-brain").onclick = () => api.open_settings("brain");
     $("#btn-about").onclick = () => api.open_settings("about");
+    $("#btn-oj").onclick = () => api.open_settings("openjarvis");
     $("#btn-quit").onclick = () => api.quit();
     document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") api.hide_popover(); });
     // Click anywhere else on screen -> the popover closes, like a native menu bar popover
     window.addEventListener("blur", () => api.popover_blur());
-    window.addEventListener("focus", async () => { health = await api.health(); render(); });
+    window.addEventListener("focus", async () => { health = await api.health(); render(); renderOpenJarvis(api); });
 
     const boot = await api.bootstrap();
     brain = boot.brain;
@@ -94,5 +101,6 @@
     health = await api.health();
     renderBrain();
     render();
+    renderOpenJarvis(api);
   });
 })();

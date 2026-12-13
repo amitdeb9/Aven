@@ -1,4 +1,4 @@
-/* Settings window: sidebar pages (General, AI Brain, Commands, Logs, About) and first-launch onboarding. */
+/* Settings window: sidebar pages (General, AI Brain, Reminders, OpenJarvis, Commands, Logs, About) and first-launch onboarding. */
 (function () {
   const { $, $$, esc, toast, on, ready } = window.Aven;
 
@@ -61,6 +61,8 @@
     if (name === "brain") { refreshBrain(); scanLocal(false); }
     if (name === "commands") renderCommands();
     if (name === "reminders") renderReminders();
+    if (name === "openjarvis") renderOpenJarvis();
+    if (name === "voice") renderVoice();
     if (name === "logs") { refreshLogs(); logTimer = setInterval(refreshLogs, 1000); }
     if (name === "about") $("#about-version").textContent = `Version ${boot.version} · ${boot.hardware.label}`;
   }
@@ -103,8 +105,24 @@
     whisper_tiny: ["🔒 Offline · fastest · 75 MB one-time download", "Using Whisper Tiny (offline)"],
     whisper_small: ["🔒 Offline · 2–4 s per command · 480 MB one-time download", "Using Whisper Small (offline)"],
     google: ["🌐 Online · ~1 s per command · switches to offline Whisper without internet", "Using Google (online)"],
+    apple: ["🇮🇳 Apple's recognizer for Indian English · Whisper takes over if it can't answer", "Using Apple Speech (Indian English)"],
   };
-  function showSttHint() { $("#stt-hint").textContent = (STT_INFO[$("#set-stt").value] || STT_INFO.whisper)[0]; }
+  async function showSttHint() {
+    const value = $("#set-stt").value;
+    $("#stt-hint").textContent = (STT_INFO[value] || STT_INFO.whisper)[0];
+    if (value !== "apple") return;
+    const a = await api.apple_speech_status();
+    let text;
+    if (!a.installed) text = "⚠️ Apple Speech isn't available in this build — Whisper is used instead";
+    else if (a.status === "denied" || a.status === "restricted") text = "⚠️ Speech Recognition is turned off for Aven — allow it in System Settings → Privacy & Security → Speech Recognition";
+    else if (a.status === "not_determined") text = "Allow Speech Recognition when macOS asks — until then Whisper is used";
+    else if (a.on_device) text = "🔒 Indian English · on this Mac, private, works without internet";
+    else text = "🌐 Indian English · Apple's servers for now. For offline: System Settings → Keyboard → Dictation → add English (India)";
+    $("#stt-hint").innerHTML = esc(text) + (a.on_device || a.status !== "authorized" ? "" : ' <a href="#" id="dictation-settings" class="link">Open</a>');
+    const link = $("#dictation-settings");
+    if (link) link.onclick = (ev) => { ev.preventDefault(); api.open_dictation_settings(); };
+  }
+  on("apple_speech", () => { if ($("#set-stt").value === "apple") showSttHint(); });
   $("#set-stt").onchange = (e) => {
     api.save_settings({ stt_engine: e.target.value });
     showSttHint();
@@ -522,6 +540,120 @@
     toast("Reminder added ✓");
   };
   $("#rem-text").onkeydown = (e) => { if (e.key === "Enter") $("#rem-add").click(); };
+
+  // ── My voice ──
+  let vhPlaying = null;
+  async function renderVoice(res) {
+    res = res || await api.voice_history();
+    $("#vh-enabled").checked = !!res.enabled;
+    const n = res.items.length;
+    $("#vh-count").textContent = n ? `Saved commands · ${n} · ${res.mb} MB` : "Saved commands";
+    $("#vh-delete-all").disabled = !n;
+    $("#vh-list").innerHTML = n ? res.items.map((i) => `
+      <div class="row" data-id="${esc(i.id)}">
+        <span><b>${esc(i.text || "(nothing understood)")}</b><small>${esc(new Date(i.time * 1000).toLocaleString())} · ${i.seconds} s</small></span>
+        <span class="row-ctl"><button class="btn" data-play>${vhPlaying === i.id ? "■ Stop" : "▶ Play"}</button><button class="btn" data-del>Delete</button></span>
+      </div>`).join("")
+      : `<p class="empty-row" style="border:0">${res.enabled ? "Nothing yet — your next command will appear here." : "Switch on “Save my voice commands” to keep recordings of what you say to Aven."}</p>`;
+    $$("#vh-list [data-id]").forEach((row) => {
+      const id = row.dataset.id;
+      $("[data-play]", row).onclick = async () => {
+        if (vhPlaying === id) { await api.stop_voice(); vhPlaying = null; }
+        else { const r = await api.play_voice(id); vhPlaying = r.ok ? id : null; if (!r.ok) toast(r.error); }
+        renderVoice();
+      };
+      $("[data-del]", row).onclick = async () => { if (vhPlaying === id) vhPlaying = null; renderVoice(await api.delete_voice(id)); };
+    });
+  }
+  on("voice_played", (e) => { if (vhPlaying === e.id) { vhPlaying = null; if (page === "voice") renderVoice(); } });
+  $("#vh-enabled").onchange = async (e) => {
+    await api.save_settings({ save_voice_commands: e.target.checked });
+    toast(e.target.checked ? "Aven will save your voice commands" : "Voice commands won't be saved");
+    renderVoice();
+  };
+  $("#vh-delete-all").onclick = async () => {
+    if (!(await confirmBox("Delete every saved voice command permanently? This can't be undone.", "Delete all"))) return;
+    vhPlaying = null;
+    renderVoice(await api.delete_all_voice());
+    toast("All voice recordings deleted");
+  };
+
+  // ── OpenJarvis ──
+  let ojRunning = false;
+  async function renderOpenJarvis() {
+    const st = await api.openjarvis_status();
+    $("#oj-enabled").checked = !!st.enabled;
+    $("#oj-state").textContent = st.installed ? (st.busy ? "Installed · working…" : "Installed ✓") : "Not installed";
+    $("#oj-detail").innerHTML = st.installed
+      ? `<code>${esc(st.cli)}</code> · ${st.skills} skill${st.skills === 1 ? "" : "s"} installed`
+      : `One line in Terminal: <code>${esc(st.install_command)}</code>`;
+    $("#oj-install").classList.toggle("hidden", st.installed);
+    $("#oj-doctor").classList.toggle("hidden", !st.installed);
+    $("#oj-brain").textContent = `OpenJarvis runs on ${st.brain}, so no second model is loaded. Its always-on agents are never started.`;
+    $("#oj-google").innerHTML = st.google_connected
+      ? "Connected ✓ — the daily briefing reads today's schedule and priority emails."
+      : "Connect once with <code>jarvis connect gdrive</code> — the daily briefing then reads today's schedule and priority emails.";
+    setOjRunning(st.busy);
+  }
+  function setOjRunning(on) {
+    ojRunning = on;
+    $("#oj-run").classList.toggle("hidden", on);
+    $("#oj-stop").classList.toggle("hidden", !on);
+  }
+  function ojPrint(text, cls = "") {
+    const out = $("#oj-out");
+    $(".empty", out)?.remove();
+    const near = out.scrollHeight - out.scrollTop - out.clientHeight < 40;
+    const p = document.createElement("p");
+    if (cls) p.className = cls;
+    p.textContent = text;
+    out.appendChild(p);
+    if (near) out.scrollTop = out.scrollHeight;
+  }
+  async function ojRun(line) {
+    line = (line || "").trim();
+    if (ojRunning) return;
+    ojPrint(`$ jarvis ${line.replace(/^(jarvis|openjarvis)\s+/, "")}`, "cmd");
+    const r = await api.openjarvis_run(line);
+    if (!r.ok) { ojPrint(r.error, "fail"); return; }
+    if (r.terminal) { ojPrint(`Opened in Terminal: ${r.command}`); return; }
+    setOjRunning(true);
+  }
+  on("openjarvis", (e) => {
+    if (e.line) ojPrint(e.line, e.done && !e.ok ? "fail" : "");
+    if (e.done) {
+      setOjRunning(false);
+      ojPrint(e.ok ? "✓ done" : `✗ exited with code ${e.code}`, e.ok ? "cmd" : "fail");
+    }
+  });
+  $("#oj-enabled").onchange = async (e) => {
+    await api.save_settings({ openjarvis_enabled: e.target.checked });
+    toast(e.target.checked ? "Heavy tasks go to OpenJarvis — say “Hey Aven, deep research …”" : "OpenJarvis is off — Aven handles everything itself", 5000);
+  };
+  $("#oj-run").onclick = () => ojRun($("#oj-cmd").value);
+  $("#oj-cmd").onkeydown = (e) => { if (e.key === "Enter") ojRun($("#oj-cmd").value); };
+  $("#oj-stop").onclick = () => api.openjarvis_cancel();
+  $("#oj-doctor").onclick = () => ojRun("doctor");
+  $("#oj-clear").onclick = () => { $("#oj-out").innerHTML = ""; };
+  $("#oj-install").onclick = async () => {
+    const r = await api.openjarvis_terminal("");
+    toast(r.ok ? "Installer opened in Terminal — come back here when it's done" : r.error, 6000);
+  };
+  $("#oj-open-term").onclick = async () => {
+    const r = await api.openjarvis_terminal($("#oj-cmd").value);
+    if (!r.ok) toast(r.error, 6000);
+  };
+  $$("[data-oj-term]").forEach((b) => (b.onclick = async () => {
+    const r = await api.openjarvis_terminal(b.dataset.ojTerm);
+    toast(r.ok ? "Finish signing in to Google in your browser" : r.error, 6000);
+  }));
+  $$("[data-oj]").forEach((c) => (c.onclick = () => {
+    const input = $("#oj-cmd");
+    input.value = c.dataset.oj;
+    input.focus();
+    const quote = input.value.indexOf('""');
+    if (quote !== -1) input.setSelectionRange(quote + 1, quote + 1);
+  }));
 
   // ── Updates ──
   async function checkUpdates() {
