@@ -70,7 +70,7 @@ class LoginItemTests(unittest.TestCase):
             plist = plistlib.load(f)
         self.assertEqual(plist["Label"], "com.amitdeb9.aven")
         self.assertTrue(plist["RunAtLoad"])
-        self.assertEqual(plist["ProgramArguments"][1:], ["-m", login_item.DEV_ENTRY_MODULE])
+        self.assertEqual(plist["ProgramArguments"][1:], ["-m", login_item.DEV_ENTRY_MODULE, login_item.LOGIN_FLAG])
         self.assertFalse(login_item.set_enabled(False, d))
         login_item.disable(d)  # idempotent
 

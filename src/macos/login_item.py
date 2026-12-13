@@ -1,7 +1,8 @@
 """Launch at Login via a per-user LaunchAgent plist.
 
 The agent only runs at the next login (RunAtLoad); enabling it never starts a
-second copy of Aven right now.
+second copy of Aven right now. It passes --login, so Aven starts quietly in the
+menu bar without opening any window.
 """
 
 import os
@@ -14,6 +15,7 @@ from src.config import BUNDLE_ID, bundle_root, is_frozen
 
 # Development entry point (packaged builds open Aven.app instead)
 DEV_ENTRY_MODULE = "src.main"
+LOGIN_FLAG = "--login"
 
 
 def launch_agents_dir() -> Path:
@@ -35,8 +37,18 @@ def _app_bundle() -> Optional[Path]:
 def program_arguments() -> List[str]:
     app = _app_bundle() if is_frozen() else None
     if app:
-        return ["/usr/bin/open", "-a", str(app)]
-    return [sys.executable, "-m", DEV_ENTRY_MODULE]
+        return ["/usr/bin/open", "-a", str(app), "--args", LOGIN_FLAG]
+    return [sys.executable, "-m", DEV_ENTRY_MODULE, LOGIN_FLAG]
+
+
+def started_at_login(argv: Optional[List[str]] = None) -> bool:
+    return LOGIN_FLAG in (sys.argv if argv is None else argv)
+
+
+def refresh(directory: Optional[Path] = None) -> None:
+    """Rewrite an existing login item (older versions didn't pass --login, or the app moved)."""
+    if is_enabled(directory):
+        enable(directory)
 
 
 def is_enabled(directory: Optional[Path] = None) -> bool:

@@ -61,7 +61,7 @@ else:
 hiddenimports = (
     collect_submodules("src")
     + collect_submodules("webview.platforms.cocoa")
-    + ["edge_tts", "speech_recognition", "pyaudio", "AVFoundation", "Quartz", "WebKit", "objc", "AppKit", "Foundation"]
+    + ["edge_tts", "speech_recognition", "pyaudio", "AVFoundation", "Quartz", "WebKit", "objc", "AppKit", "Foundation", "Speech"]
 )
 
 # Code updates run new Aven code on this app's Python. PyInstaller only packs the standard
@@ -137,6 +137,8 @@ app = BUNDLE(
         "NSHighResolutionCapable": True,
         "NSMicrophoneUsageDescription":
             "Aven needs microphone access to listen for voice commands and enroll your voice.",
+        "NSSpeechRecognitionUsageDescription":
+            "Aven uses Apple Speech (when you choose it) to understand your voice commands in Indian English.",
         "NSAppleEventsUsageDescription":
             "Aven needs automation access to control macOS apps on your behalf.",
         "NSHumanReadableCopyright": "© amitdeb9",

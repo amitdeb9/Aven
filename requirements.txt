@@ -15,6 +15,7 @@ pyobjc-framework-Cocoa
 pyobjc-framework-AVFoundation
 pyobjc-framework-Quartz
 pyobjc-framework-WebKit
+pyobjc-framework-Speech      # Apple Speech voice engine (Indian English)
 
 # Development
 python-dotenv

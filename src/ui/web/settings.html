@@ -22,6 +22,12 @@
         <button class="nav-item" data-page="reminders">
           <svg viewBox="0 0 24 24"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 8 3 8H3s3-1 3-8"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/></svg>
           Reminders</button>
+        <button class="nav-item" data-page="voice">
+          <svg viewBox="0 0 24 24"><path d="M3 12h2M7 8v8M11 5v14M15 9v6M19 11v2"/></svg>
+          My voice</button>
+        <button class="nav-item" data-page="openjarvis">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg>
+          OpenJarvis</button>
         <button class="nav-item" data-page="commands">
           <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
           Commands</button>
@@ -66,6 +72,9 @@
                 <option value="whisper">Whisper Base — fast (recommended)</option>
                 <option value="whisper_tiny">Whisper Tiny — fastest, less accurate</option>
                 <option value="whisper_small">Whisper Small — most accurate, slower</option>
+              </optgroup>
+              <optgroup label="Apple — Indian English accent">
+                <option value="apple">Apple Speech — Indian English (en-IN)</option>
               </optgroup>
               <optgroup label="Online — needs internet">
                 <option value="google">Google — fast, best with accents</option>
@@ -152,7 +161,7 @@
             <span class="row-ctl"><select data-min="break_minutes"></select><label class="switch"><input type="checkbox" data-sw="break_reminder"><i></i></label></span>
           </div>
           <div class="row">
-            <span><b>👀 Rest your eyes</b><small>Look 20 feet away for 20 seconds</small></span>
+            <span><b>👀 Rest your eyes</b><small>Look 20 feet away — Aven counts 20 seconds out loud; say “stop” to count silently</small></span>
             <span class="row-ctl"><select data-min="eye_minutes"></select><label class="switch"><input type="checkbox" data-sw="eye_reminder"><i></i></label></span>
           </div>
         </div>
@@ -171,24 +180,77 @@
             <label class="switch"><input type="checkbox" data-sw="late_night_reminder"><i></i></label>
           </div>
           <div class="row">
-            <span><b>📰 Daily news briefing</b><small>Reads the latest headlines once a day at <b id="news-time-label">9:00 AM</b></small></span>
+            <span><b>📰 Daily briefing</b><small>Once a day at <b id="news-time-label">9:00 AM</b>: today's schedule and priority emails (when Google is connected in OpenJarvis), then the headlines</small></span>
             <span class="row-ctl"><button class="btn" id="news-time-btn">Change time</button><label class="switch"><input type="checkbox" data-sw="news_briefing"><i></i></label></span>
           </div>
           <div class="row">
             <span><b>News topics</b><small>Empty = AI news and new model launches. Or type your own, e.g. AI, cricket, India</small></span>
             <span class="row-ctl"><input id="news-topics" type="text" placeholder="AI news" autocomplete="off"><button class="btn" id="news-now">Read now</button></span>
           </div>
-          <div class="row">
-            <span><b>🔊 Say reminders out loud</b><small>When off, reminders only show a notification</small></span>
-            <label class="switch"><input type="checkbox" data-sw="reminders_speak"><i></i></label>
-          </div>
         </div>
+        <p class="muted small">Reminders are spoken, never shown as banners. If you're talking with Aven when one is due, it waits until you're done.</p>
         <div class="section-head">
           <h2>Your reminders</h2>
           <button class="btn primary" id="rem-open">+ Add reminder</button>
         </div>
         <div class="group"><div id="rem-list"></div></div>
         <p class="muted small">Tip: you can also say “Hey Aven, remind me in 20 minutes to stretch”.</p>
+      </section>
+
+      <section class="page hidden" data-page="voice">
+        <h1>My voice</h1>
+        <div class="group">
+          <div class="row">
+            <span><b>Save my voice commands</b><small>Keeps a recording of each command and what Aven understood, so you can listen back. Stays on this Mac. Off = nothing is saved.</small></span>
+            <label class="switch"><input type="checkbox" id="vh-enabled"><i></i></label>
+          </div>
+        </div>
+        <div class="section-head">
+          <h2 id="vh-count">Saved commands</h2>
+          <button class="btn danger" id="vh-delete-all">Delete all</button>
+        </div>
+        <div class="group"><div id="vh-list"></div></div>
+        <p class="muted small">Deleting removes the recording from your Mac permanently — it doesn't go to the Trash.</p>
+      </section>
+
+      <section class="page hidden" data-page="openjarvis">
+        <h1>OpenJarvis</h1>
+        <div class="group">
+          <div class="row">
+            <span><b>Use OpenJarvis for heavy tasks</b><small>“Deep research …”, “analyze these documents”, “write and run a script …” go to OpenJarvis on demand. Nothing runs in the background.</small></span>
+            <label class="switch"><input type="checkbox" id="oj-enabled"><i></i></label>
+          </div>
+          <div class="row">
+            <span><b id="oj-state">Checking…</b><small id="oj-detail"></small></span>
+            <span class="row-ctl"><button class="btn" id="oj-install">Install in Terminal</button><button class="btn" id="oj-doctor">Run doctor</button></span>
+          </div>
+          <div class="row">
+            <span><b>Shared brain</b><small id="oj-brain">OpenJarvis uses Aven's AI brain, so no second model is loaded.</small></span>
+          </div>
+          <div class="row">
+            <span><b>Google Calendar &amp; Gmail</b><small id="oj-google">Connect once with <code>jarvis connect gdrive</code> — the daily briefing then reads today's schedule and priority emails.</small></span>
+            <button class="btn" data-oj-term="connect gdrive">Connect</button>
+          </div>
+        </div>
+        <div class="section-head">
+          <h2>Terminal</h2>
+          <span class="row-ctl"><button class="btn" id="oj-open-term">Open in Terminal</button><button class="btn" id="oj-clear">Clear</button></span>
+        </div>
+        <div class="try-row">
+          <input id="oj-cmd" type="text" placeholder="jarvis ask &quot;what's new in AI this week&quot;" autocomplete="off" spellcheck="false">
+          <button id="oj-run" class="btn primary">Run</button>
+          <button id="oj-stop" class="btn hidden">Stop</button>
+        </div>
+        <div class="oj-chips">
+          <button class="chip" data-oj="doctor">doctor</button>
+          <button class="chip" data-oj="ask --agent deep_research &quot;&quot;">ask --agent deep_research</button>
+          <button class="chip" data-oj="skill install hermes:arxiv">skill install</button>
+          <button class="chip" data-oj="digest --text-only --fresh">digest</button>
+          <button class="chip" data-oj="bench skills --max-samples 5">bench</button>
+          <button class="chip" data-oj="--help">--help</button>
+        </div>
+        <div id="oj-out" class="log-list oj-out" aria-live="polite"><p class="empty">Run any <code>jarvis</code> command here — the output appears as it runs. Chat and sign-ins open in Terminal.</p></div>
+        <p class="muted small">By voice: “Hey Aven, ask Jarvis to …”, “Hey Aven, run OpenJarvis doctor”, “Hey Aven, deep research …”.</p>
       </section>
 
       <section class="page hidden" data-page="commands">

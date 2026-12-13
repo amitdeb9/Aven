@@ -10,6 +10,8 @@
 Only each skill's name and description go into the prompt. The agent loads the body with the
 `read_skill` tool when a request matches, so many skills cost almost nothing until they are used.
 Skills in your workspace (workspace/skills/) override bundled ones with the same name.
+With OpenJarvis switched on, skills it installed (`jarvis skill install hermes:arxiv`, same format)
+are offered too, read from ~/.openjarvis/skills/ only when the agent looks.
 """
 
 import logging
@@ -18,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from src import config as app_config
 from src.agent import workspace
 from src.agent.bundled_skills import BUNDLED
 
@@ -118,9 +121,22 @@ You can also just ask: "Hey Aven, save a skill for ...".
 """
 
 
+def _openjarvis() -> Dict[str, Skill]:
+    """Skills installed through OpenJarvis, when its integration is on."""
+    if not app_config.load_settings().get("openjarvis_enabled"):
+        return {}
+    try:
+        from src.agents import openjarvis
+        return openjarvis.load_skills(parse)
+    except Exception as e:
+        logger.debug("OpenJarvis skills unavailable: %s", e)
+        return {}
+
+
 def load() -> Dict[str, Skill]:
-    """Bundled skills, overridden by the user's own (read fresh, so edits apply at once)."""
+    """Bundled skills, then OpenJarvis's, overridden by the user's own (read fresh, so edits apply at once)."""
     skills = _bundled()
+    skills.update(_openjarvis())
     folder = workspace.root() / "skills"
     readme = folder / "README.md"
     if not readme.exists():

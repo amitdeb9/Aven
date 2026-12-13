@@ -24,7 +24,7 @@ from src import config as app_config  # noqa: E402
 
 log = logging.getLogger(app_config.LOGGER_NAME)
 
-POPOVER_W, POPOVER_H = 360, 486         # includes a 10px transparent margin for the shadow
+POPOVER_W, POPOVER_H = 360, 526         # includes a 10px transparent margin for the shadow
 SETTINGS_W, SETTINGS_H = 900, 620
 
 
@@ -52,6 +52,13 @@ def main() -> None:
         os.environ["PATH"] = f"{app_config.resource_path('bin/tools')}{os.pathsep}{os.environ.get('PATH', '')}"
         use_bundled_certificates()
     settings = app_config.load_settings()
+    from src.macos import login_item
+    at_login = login_item.started_at_login()   # opened by "Open at login": menu bar only, no windows
+    if settings.get("launch_at_login"):
+        try:
+            login_item.refresh()
+        except OSError:
+            pass
     if not log.handlers:  # the engine adds the same console handler once it loads
         handler = logging.StreamHandler()
         handler.setFormatter(logging.Formatter("%(asctime)s | %(levelname)-8s | %(message)s"))
@@ -130,7 +137,7 @@ def main() -> None:
         if current.get("last_run_app") == app_build:
             return
         app_config.save_settings({"last_run_app": app_build})
-        if current.get("onboarding_complete") and health["missing"]:
+        if current.get("onboarding_complete") and health["missing"] and not at_login:
             log.warning("New app installed and macOS wants permissions again (%s) — opening the permissions screen",
                         ", ".join(health["missing"]))
             open_settings("permissions")
@@ -160,6 +167,10 @@ def main() -> None:
         from AppKit import NSApp
         NSApp.setActivationPolicy_(0 if state["settings"] else 1)  # Dock icon only with Settings open
         ui.visible = state["popover"] or state["settings"]
+        if not ui.visible:
+            # macOS leaves the Dock icon of a still-active app in place after the switch to a menu bar
+            # app; hiding it removes the icon (the menu bar icon stays)
+            NSApp.hide_(None)
 
     def place_and_show_popover() -> None:  # main thread
         from AppKit import NSApp
@@ -169,6 +180,7 @@ def main() -> None:
             popover.move(int(pos[0]), int(pos[1]) - 4)
         state["popover"] = True
         update_activation()
+        NSApp.unhide_(None)
         popover.show()
         NSApp.activateIgnoringOtherApps_(True)
 
@@ -199,6 +211,7 @@ def main() -> None:
         def show() -> None:
             from AppKit import NSApp
             update_activation()
+            NSApp.unhide_(None)
             settings_win.show()
             AppHelper.callAfter(style_settings_window)  # the window may only exist after its first show
             NSApp.activateIgnoringOtherApps_(True)
@@ -279,8 +292,10 @@ def main() -> None:
             ui.emit("notice", text=f"Shortcut unavailable: {e}")
         if os.environ.get("AVEN_SELFTEST_SETTINGS"):  # developer check: open Settings at launch
             open_settings(os.environ["AVEN_SELFTEST_SETTINGS"])
-        elif not first_launch:
+        elif not first_launch and not at_login:
             show_popover()  # show where Aven lives once at launch; it hides on the next click elsewhere
+        elif at_login:
+            log.info("Started at login: menu bar only")
 
     def on_started() -> None:
         app_config.mark_started()

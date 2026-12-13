@@ -22,7 +22,7 @@ APP_NAME = "Aven"
 LOGGER_NAME = "aven"
 WAKE_WORD = "hey aven"
 BUNDLE_ID = "com.amitdeb9.aven"
-VERSION = "0.3.0"
+VERSION = "0.3.5"
 GITHUB_REPO = "amitdeb9/Aven"   # update checks read this repo's latest release
 
 LOCAL_LLM_HOST = "127.0.0.1"
@@ -41,6 +41,7 @@ STT_ENGINES = {
     "whisper_tiny": ("tiny.en", False),    # Offline · fastest, less accurate
     "whisper_small": ("small.en", False),  # Offline · most accurate, slower
     "google": ("base.en", True),           # Online · Google, offline Whisper when there's no internet
+    "apple": ("base.en", False),           # Apple Speech, Indian English (on-device once its pack is installed)
 }
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
@@ -54,8 +55,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "auto_unload_minutes": 5,
     "hotkey": "option+space",
     "save_logs": False,            # diagnostic log file is opt-in (it contains what you said)
-    # Reminders (Settings → Reminders)
-    "reminders_speak": True,       # say reminders out loud as well as showing a notification
+    # Reminders (Settings → Reminders) — always spoken, never a notification banner
     "water_reminder": True, "water_minutes": 45,
     "break_reminder": True, "break_minutes": 60,
     "eye_reminder": False, "eye_minutes": 20,
@@ -66,10 +66,13 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "stt_engine": "whisper",       # one of STT_ENGINES (Settings → Speech recognition)
     "mic_sensitivity": "normal",   # high = hears quiet/distant voices; low = only you, close to the Mac
     "logs_show_background": False, # Logs page hides ignored background speech unless switched on
+    "save_voice_commands": False,  # Settings → My voice: keep recordings of your commands to listen back
     # AI brain extras
     "openrouter_model": "",        # empty = default model
     "custom_providers": [],        # [{id, name, base_url, model}] — keys live in secrets.json
     "share_local_llm": False,      # serve the offline brain to other devices on the network
+    # OpenJarvis (Settings → OpenJarvis): heavy jobs go to the local `jarvis` CLI, on demand only
+    "openjarvis_enabled": False,
 }
 
 # Keys accepted from a legacy .env file when migrating to secrets.json

@@ -154,6 +154,22 @@ Start each command with the wake phrase (e.g. *"Hey Aven, open VS Code"*). Sayin
 
 ---
 
+## 🤖 10. OpenJarvis & Reminders
+
+| Voice Command | Action |
+| :--- | :--- |
+| `hey aven` (on its own) | Aven answers “Yes, Boss?”, “Listening, Sir.”, “I'm here, Boss.” or “Go ahead.”, then listens for the command |
+| `stop` / `aven stop` (during the eye-rest count) | Mutes the 1-to-20 count; the 20 seconds keep running and Aven still says when time is up |
+| `ask jarvis to <request>` / `tell jarvis to <request>` | Sends the request to OpenJarvis and speaks the answer when it's done (Settings → OpenJarvis must be on) |
+| `run openjarvis doctor` / `ask jarvis status` | Runs `jarvis doctor` and reads out the result |
+| `run openjarvis <command>` (e.g. `run openjarvis skill install hermes:arxiv`) | Runs any `jarvis` CLI command and reads out the result |
+| `deep research on <topic>` | OpenJarvis's `deep_research` agent researches the topic with sources; Aven speaks a short summary and the full report appears in the panel |
+| `analyze these documents …` / `summarize my files …` | OpenJarvis's `deep_research` agent reads and summarizes your documents |
+| `write and run a script that <task>` | OpenJarvis's `native_openhands` agent writes and runs Python code (Aven asks you to confirm first) |
+| `stop` (while OpenJarvis works) | Cancels the running OpenJarvis job |
+
+---
+
 ## 🎤 Voice Recognition Troubleshooting
 
 Run the live mic tester to see exactly what Aven hears:
