@@ -22,7 +22,7 @@ APP_NAME = "Aven"
 LOGGER_NAME = "aven"
 WAKE_WORD = "hey aven"
 BUNDLE_ID = "com.amitdeb9.aven"
-VERSION = "0.3.5"
+VERSION = "0.3.6"
 GITHUB_REPO = "amitdeb9/Aven"   # update checks read this repo's latest release
 
 LOCAL_LLM_HOST = "127.0.0.1"

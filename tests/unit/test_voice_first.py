@@ -486,17 +486,140 @@ class EchoReferenceTests(unittest.TestCase):
         self.assertEqual(len(bursts), 1)
         self.assertTrue(150 <= bursts[0] <= 154)                      # within ~130 ms of you starting
 
-    def test_pause_and_resume_freeze_the_player(self):
+
+class SpeechPipelineTests(unittest.TestCase):
+    """A reply is spoken piece by piece: never frozen, never cut short, never too long for the online voice."""
+
+    def voice(self, render=None, online=True):
         v = engine.VoiceEngine.__new__(engine.VoiceEngine)
-        v._audio_procs, v._audio_lock, v._tts_proc, v._paused_at, v._ref, v._tts_gen = set(), threading.Lock(), None, 0.0, None, 0
-        proc = types.SimpleNamespace(pid=4242, poll=lambda: None, terminate=lambda: None)
-        v._tts_proc = proc
-        sent = []
-        with mock.patch("os.kill", lambda pid, sig: sent.append(sig)), mock.patch("threading.Timer"):
-            self.assertTrue(v.pause_audio())
-            self.assertFalse(v.pause_audio())                         # already paused
-            v._ref = {"t0": 100.0, "env": None}
-            self.assertTrue(v.resume_audio())
-            self.assertGreater(v._ref["t0"], 100.0)                   # the reference waits too
-        import signal
-        self.assertEqual(sent, [signal.SIGSTOP, signal.SIGCONT])
+        v.is_speaking = threading.Event()
+        v._last_spoken = {"text": "", "time": 0.0, "end": 0.0}
+        v._mute_until, v._tts_gen, v._tts_proc, v._ref = 0.0, 0, None, None
+        v._tts_lock, v._audio_lock, v._audio_procs = threading.Lock(), threading.Lock(), set()
+        v.phrases = None
+        v._start_reference = lambda path: None
+        v._use_online_voice = lambda: online
+        v.events = []
+
+        def default_render(piece):
+            v.events.append(("render", piece))
+            return f"/nonexistent/{len(v.events)}.mp3"
+        v._render = render or default_render
+
+        def play(cmd, timeout=None, gen=None):
+            v.events.append(("play", cmd[0], v.is_speaking.is_set()))
+        v._play = play
+        return v
+
+    LONG = ("Here is today's AI news. Five headlines are new model launches, and they come first. "
+            "Mistral releases an open model that transcribes Darija in real time, from a news site. "
+            "OpenAI launches a new model to keep pace with its rivals, with native video and audio. "
+            "That's all for today, Boss.")
+
+    def test_chunks_keep_every_word_in_short_pieces(self):
+        pieces = engine.VoiceEngine._chunks(self.LONG)
+        self.assertGreater(len(pieces), 1)
+        self.assertTrue(all(len(p) <= engine.VoiceEngine.TTS_CHUNK_CHARS for p in pieces))
+        self.assertLessEqual(len(pieces[0]), engine.VoiceEngine.TTS_CHUNK_CHARS // 2)   # starts talking quickly
+        self.assertEqual(" ".join(pieces), self.LONG)
+        self.assertEqual(engine.VoiceEngine._chunks("Opening Safari, Boss."), ["Opening Safari, Boss."])
+        self.assertEqual(engine.VoiceEngine._chunks("It is 2.5 degrees. Cold."), ["It is 2.5 degrees. Cold."])
+        one_run_on = "word " * 120
+        pieces = engine.VoiceEngine._chunks(one_run_on)
+        self.assertTrue(all(len(p) <= engine.VoiceEngine.TTS_CHUNK_CHARS for p in pieces))
+        self.assertEqual(" ".join(pieces).split(), one_run_on.split())
+
+    def test_long_reply_plays_every_piece_and_renders_the_next_one_ahead(self):
+        v = self.voice()
+        self.assertTrue(v.speak_sync(self.LONG))
+        pieces = engine.VoiceEngine._chunks(self.LONG)
+        renders = [e for e in v.events if e[0] == "render"]
+        plays = [e for e in v.events if e[0] == "play"]
+        self.assertEqual([r[1] for r in renders], pieces)
+        self.assertEqual(len(plays), len(pieces))
+        self.assertTrue(all(p == ("play", "afplay", True) for p in plays))     # the mic is gated while it plays
+        self.assertFalse(v.is_speaking.is_set())
+        self.assertGreater(v._mute_until, 0)
+
+    def test_the_next_piece_renders_while_this_one_plays(self):
+        second_rendered = threading.Event()
+        overlapped = []
+        v = self.voice(render=lambda piece: (piece != pieces[0] and second_rendered.set()) or "/nonexistent/p.mp3")
+        pieces = engine.VoiceEngine._chunks(self.LONG)
+        v._play = lambda cmd, timeout=None, gen=None: overlapped.append(second_rendered.wait(2)) if not overlapped else None
+        v.speak_sync(self.LONG)
+        self.assertEqual(overlapped, [True])
+
+    def test_online_voice_failing_mid_reply_says_the_rest_with_the_macs_voice(self):
+        said = []
+        v = self.voice()
+        pieces = engine.VoiceEngine._chunks(self.LONG)
+        v._render = lambda piece: None if piece == pieces[1] else "/nonexistent/a.mp3"
+        v._play = lambda cmd, timeout=None, gen=None: said.append(cmd)
+        v.speak_sync(self.LONG)
+        self.assertEqual(said[0], ["afplay", "/nonexistent/a.mp3"])
+        self.assertEqual(said[1][0], "say")
+        self.assertEqual(said[1][-1], " ".join(pieces[1:]))
+        self.assertEqual(len(said), 2)
+
+    def test_offline_says_the_whole_reply_with_the_macs_voice(self):
+        v = self.voice(online=False)
+        said = []
+        v._play = lambda cmd, timeout=None, gen=None: said.append(cmd)
+        v.speak_sync(self.LONG)
+        self.assertEqual(len(said), 1)
+        self.assertEqual((said[0][0], said[0][-1]), ("say", self.LONG))
+
+    def test_stop_mid_reply_ends_it(self):
+        v = self.voice()
+        plays = []
+
+        def play(cmd, timeout=None, gen=None):
+            plays.append(cmd)
+            v.stop_all_audio()                    # "stop" said during the first piece
+        v._play = play
+        v.speak_sync(self.LONG)
+        self.assertEqual(len(plays), 1)
+        self.assertFalse(v.is_speaking.is_set())
+
+    def test_stop_while_a_piece_renders_ends_it_at_once(self):
+        release = threading.Event()
+
+        def slow_render(piece):
+            release.wait(5)
+            return "/nonexistent/late.mp3"
+        v = self.voice(render=slow_render)
+        done = threading.Event()
+        threading.Thread(target=lambda: (v.speak_sync("Hello there."), done.set()), daemon=True).start()
+        threading.Event().wait(0.1)
+        v.stop_all_audio()
+        self.assertTrue(done.wait(1.0))           # didn't wait for the online voice
+        release.set()
+        self.assertEqual([e for e in v.events if e[0] == "play"], [])
+
+    def test_a_newer_reply_replaces_the_one_waiting_its_turn(self):
+        v = self.voice()
+        old_gen = v._begin_speech()
+        v._begin_speech()
+        self.assertFalse(v._speak_turn("old reply", old_gen))
+        self.assertEqual(v.events, [])
+
+    def test_a_sound_started_after_stop_is_ended(self):
+        v = engine.VoiceEngine.__new__(engine.VoiceEngine)
+        v._audio_procs, v._audio_lock, v._tts_gen, v._tts_proc = set(), threading.Lock(), 2, None
+        ended = []
+
+        class Fake:
+            def wait(self, timeout=None):
+                pass
+
+            def terminate(self):
+                ended.append(True)
+        fake = Fake()
+        with mock.patch("subprocess.Popen", lambda *a, **k: fake):
+            v._play(["afplay", "x"], gen=1)
+        self.assertEqual(ended, [True])
+        self.assertIs(v._tts_proc, fake)
+
+    def test_hearing_something_over_the_voice_never_freezes_it(self):
+        self.assertFalse(hasattr(engine.VoiceEngine, "pause_audio"))
