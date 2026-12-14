@@ -22,9 +22,9 @@ import random
 import urllib.parse
 import urllib.request
 import tempfile
-import signal
 from datetime import datetime
 from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor, wait as wait_futures
 from typing import Optional, Dict, List, Tuple, Any
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -1830,7 +1830,6 @@ class VoiceEngine:
         self._audio_procs: set = set()    # every clip / sentence playing now, so "stop" can end them all
         self._audio_lock  = threading.Lock()
         self._interrupt_cb = None         # hears "stop" / "quit" said while Aven is talking
-        self._paused_at   = 0.0           # Aven froze mid-sentence because you started talking
         self._ref: Optional[Dict[str, Any]] = None   # echo reference of the sound playing now
         self._envelopes: Dict[str, Any] = {}
         self._tts_gen     = 0
@@ -2202,11 +2201,19 @@ class VoiceEngine:
     def set_barge_in(self, on: bool):
         self.barge_in = bool(on)
 
-    def _play(self, cmd: List[str], timeout: Optional[float] = None) -> None:
-        """Play a sound and wait; "stop" or quitting can cut it off (see stop_all_audio)."""
+    def _play(self, cmd: List[str], timeout: Optional[float] = None, gen: Optional[int] = None) -> None:
+        """Play a sound and wait; "stop" or quitting can cut it off (see stop_all_audio).
+
+        With gen (speech), it is the reply's turn: a "stop" or newer reply that came in just as it
+        started still ends it, and a newer reply can cut it off via _tts_proc.
+        """
         proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         with self._audio_lock:
             self._audio_procs.add(proc)
+        if gen is not None:
+            self._tts_proc = proc
+            if gen != self._tts_gen:
+                proc.terminate()
         try:
             proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -2232,47 +2239,7 @@ class VoiceEngine:
                 stopped = True
             except Exception:
                 continue
-            try:
-                os.kill(proc.pid, signal.SIGCONT)   # a paused player only dies once it runs again
-            except Exception:
-                pass
-        self._paused_at = 0.0
         return stopped
-
-    # ── Barge-in: pause the moment you speak over Aven, then decide ──
-
-    PAUSE_LIMIT = 2.5   # never leave Aven frozen if the check gets lost
-
-    def pause_audio(self) -> bool:
-        """Freeze what's playing (instant, mid-word) while a possible "stop" is checked."""
-        procs = self._playing()
-        if not procs or self._paused_at:
-            return False
-        for proc in procs:
-            try:
-                os.kill(proc.pid, signal.SIGSTOP)
-            except Exception:
-                pass
-        self._paused_at = time.time()
-        paused_at = self._paused_at
-        threading.Timer(self.PAUSE_LIMIT, lambda: self._paused_at == paused_at and self.resume_audio()).start()
-        return True
-
-    def resume_audio(self) -> bool:
-        """Carry on talking from where it paused (it wasn't a "stop")."""
-        if not self._paused_at:
-            return False
-        paused_for = time.time() - self._paused_at
-        self._paused_at = 0.0
-        ref = self._ref
-        if ref is not None:
-            ref["t0"] += paused_for          # keep the echo reference in step with the sound
-        for proc in self._playing():
-            try:
-                os.kill(proc.pid, signal.SIGCONT)
-            except Exception:
-                pass
-        return True
 
     # ── Echo reference: how loud the sound Aven is playing is, frame by frame ──
 
@@ -2364,6 +2331,132 @@ class VoiceEngine:
             threading.Thread(target=play, name="clip", daemon=True).start()
         return True
 
+    # The online voice renders a long reply a few sentences at a time: the first piece plays
+    # within a second, the next renders while it plays, and no reply is too long for the
+    # online voice's timeout (the AI news briefing used to time out into the Mac's voice).
+    TTS_CHUNK_CHARS = 200
+
+    @staticmethod
+    def _chunks(text: str, limit: int = TTS_CHUNK_CHARS) -> List[str]:
+        """Split a reply into pieces of whole sentences, each at most about `limit` characters.
+
+        The first piece is kept to half that, so a reply starts playing within about a second.
+        """
+        pieces: List[str] = []
+        for sentence in re.split(r"(?<=[.!?;])\s+", text.strip()):
+            while len(sentence) > (cap := limit if pieces else limit // 2):
+                # One very long sentence: cut after a comma, else at a space
+                cut = sentence.rfind(", ", 0, cap) + 1
+                if cut <= 0:
+                    cut = sentence.rfind(" ", 0, cap)
+                if cut <= 0:
+                    cut = cap
+                pieces.append(sentence[:cut].strip())
+                sentence = sentence[cut:].strip()
+            if pieces and len(pieces[-1]) + 1 + len(sentence) <= (limit if len(pieces) > 1 else limit // 2):
+                pieces[-1] += " " + sentence
+            elif sentence:
+                pieces.append(sentence)
+        return [p for p in pieces if p]
+
+    @staticmethod
+    def _remove_file(path: Optional[str]) -> None:
+        if path:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+    def _render(self, piece: str) -> Optional[str]:
+        """The online voice's audio for one piece, or None when it failed (the Mac's voice takes over)."""
+        if not self._use_online_voice():
+            return None
+        path = os.path.join(tempfile.gettempdir(), f"aven_tts_{os.getpid()}_{time.time_ns()}.mp3")
+        try:
+            self._synthesize_edge(piece, path)
+            return path
+        except Exception as e:
+            self._online_voice_failed(e)
+            self._remove_file(path)
+            return None
+
+    def _await(self, future: "Future", gen: int) -> Tuple[bool, Optional[str]]:
+        """Wait for a rendering piece; (False, None) as soon as "stop" or a newer reply comes in."""
+        while not wait_futures([future], timeout=0.05).done:
+            if gen != self._tts_gen:
+                return False, None
+        return gen == self._tts_gen, future.result()
+
+    def _play_speech(self, cmd: List[str], gen: int) -> None:
+        if gen != self._tts_gen:
+            return
+        self.is_speaking.set()        # the mic is deaf only while sound plays, not while a piece renders
+        if cmd[0] == "afplay":
+            self._start_reference(cmd[-1])
+        try:
+            self._play(cmd, gen=gen)
+        finally:
+            self._end_reference()
+
+    def _say_now(self, text: str, gen: int) -> None:
+        """Say a reply and wait until it is over, or until "stop" / a newer reply ends it (gen changes)."""
+        clip = self.phrases.get(text) if self.phrases is not None else None
+        if clip:
+            return self._play_speech(["afplay", clip], gen)    # a fixed phrase (reminder, greeting): no synthesis wait
+        pieces = self._chunks(text) if self._use_online_voice() else []
+        if not pieces:
+            return self._play_speech(self._say_cmd(text, Config.TTS_FALLBACK_VOICE, Config.VOICE_RATE), gen)
+        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tts-render")
+        pending: Optional[Future] = None
+        try:
+            pending = pool.submit(self._render, pieces[0])
+            for i in range(len(pieces)):
+                current, pending = pending, None
+                ok, path = self._await(current, gen)
+                if not ok:
+                    current.add_done_callback(lambda f: self._remove_file(f.result()))
+                    return
+                if path is None:
+                    # The online voice failed mid-reply: the Mac's voice says the rest
+                    rest = " ".join(pieces[i:])
+                    return self._play_speech(self._say_cmd(rest, Config.TTS_FALLBACK_VOICE, Config.VOICE_RATE), gen)
+                if i + 1 < len(pieces):
+                    pending = pool.submit(self._render, pieces[i + 1])    # renders while this piece plays
+                try:
+                    self._play_speech(["afplay", path], gen)
+                finally:
+                    self._remove_file(path)
+        finally:
+            if pending is not None:       # cut off early: the piece still rendering is never played
+                pending.add_done_callback(lambda f: self._remove_file(f.result()))
+            pool.shutdown(wait=False)
+
+    def _begin_speech(self) -> int:
+        """A new reply starts: cut off the one still playing so voices never overlap."""
+        self._tts_gen += 1
+        proc = self._tts_proc
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        return self._tts_gen
+
+    def _speak_turn(self, text: str, gen: int) -> bool:
+        with self._tts_lock:
+            if gen != self._tts_gen:
+                return False              # a newer reply came in while this one waited its turn
+            try:
+                self._say_now(text, gen)
+                return True
+            except Exception as e:
+                logger.error(f"TTS error: {e}")
+                return False
+            finally:
+                self.is_speaking.clear()
+                self._last_spoken["end"] = time.time()
+                self._mute_until = time.time() + 0.35
+
     def speak(self, text: str, force: bool = False) -> bool:
         text = text.strip()
         if not text:
@@ -2372,63 +2465,8 @@ class VoiceEngine:
         if not force and text == self._last_spoken["text"] and now - self._last_spoken["time"] < 3.0:
             return False
         self._last_spoken = {"text": text, "time": now, "end": now}
-        self._tts_gen += 1
-        gen = self._tts_gen
-
-        # Immediately interrupt any previous speech so voices never overlap
-        if self._tts_proc and self._tts_proc.poll() is None:
-            try:
-                self._tts_proc.terminate()
-            except Exception:
-                pass
-
-        def _run():
-            tmp_file = None
-            with self._tts_lock:
-                if self._tts_proc and self._tts_proc.poll() is None:
-                    self._tts_proc.terminate()
-                    self._tts_proc.wait()
-                try:
-                    play_cmd = None
-                    clip = self.phrases.get(text) if self.phrases is not None else None
-                    if clip:
-                        play_cmd = ["afplay", clip]      # a fixed phrase (reminder, greeting): no synthesis wait
-                    elif self._use_online_voice():
-                        tmp_file = os.path.join(
-                            tempfile.gettempdir(),
-                            f"aven_tts_{os.getpid()}_{time.time_ns()}.mp3",
-                        )
-                        try:
-                            self._synthesize_edge(text, tmp_file)
-                            play_cmd = ["afplay", tmp_file]
-                        except Exception as e:
-                            self._online_voice_failed(e)
-                    if gen != self._tts_gen:
-                        return
-                    if play_cmd is None:
-                        play_cmd = self._say_cmd(text, Config.TTS_FALLBACK_VOICE, Config.VOICE_RATE)
-                    # Mic is deaf only while sound plays — not during the online voice synthesis
-                    self.is_speaking.set()
-                    if play_cmd[0] == "afplay":
-                        self._start_reference(play_cmd[-1])
-                    self._tts_proc = subprocess.Popen(
-                        play_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    )
-                    self._tts_proc.wait()
-                    self._end_reference()
-                except Exception as e:
-                    logger.error(f"TTS error: {e}")
-                finally:
-                    if tmp_file:
-                        try:
-                            os.remove(tmp_file)
-                        except OSError:
-                            pass
-                    self.is_speaking.clear()
-                    self._last_spoken["end"] = time.time()
-                    self._mute_until = time.time() + 0.35
-
-        threading.Thread(target=_run, daemon=True).start()
+        gen = self._begin_speech()
+        threading.Thread(target=self._speak_turn, args=(text, gen), name="tts", daemon=True).start()
         return True
 
     def stop_speaking(self) -> bool:
@@ -2448,41 +2486,9 @@ class VoiceEngine:
         text = text.strip()
         if not text:
             return False
-        tmp_file = None
-        try:
-            now = time.time()
-            self._last_spoken = {"text": text, "time": now, "end": now}
-            played = False
-            if self._use_online_voice():
-                tmp_file = os.path.join(
-                    tempfile.gettempdir(),
-                    f"aven_tts_{os.getpid()}_{time.time_ns()}.mp3",
-                )
-                try:
-                    self._synthesize_edge(text, tmp_file)
-                    self.is_speaking.set()
-                    self._start_reference(tmp_file)
-                    self._play(["afplay", tmp_file])
-                    self._end_reference()
-                    played = True
-                except Exception as e:
-                    self._online_voice_failed(e)
-            if not played:
-                self.is_speaking.set()
-                self._play(self._say_cmd(text, Config.TTS_FALLBACK_VOICE, Config.VOICE_RATE))
-            return True
-        except Exception as e:
-            logger.error(f"TTS sync error: {e}")
-            return False
-        finally:
-            if tmp_file:
-                try:
-                    os.remove(tmp_file)
-                except OSError:
-                    pass
-            self.is_speaking.clear()
-            self._last_spoken["end"] = time.time()
-            self._mute_until = time.time() + 0.35
+        now = time.time()
+        self._last_spoken = {"text": text, "time": now, "end": now}
+        return self._speak_turn(text, self._begin_speech())
 
     def should_ignore(self, text: str) -> bool:
         """Only reject Jarvis hearing its OWN voice (speaker echo).
@@ -2526,8 +2532,6 @@ class VoiceEngine:
                     self._interrupt_cb(text, spoken)
             except Exception as e:
                 logger.debug(f"Interrupt check failed: {e}")
-            finally:
-                self.resume_audio()        # not a stop: carry on (a stopped sound is gone already)
 
     def start_listening(self, main_callback, confirmation_callback=None, interrupt_callback=None):
         if not pyaudio:
@@ -2583,16 +2587,16 @@ class VoiceEngine:
                                 seg.reset()
                                 over_voice.reset()
                                 muted = True
-                            # …but a "stop" / "quit" said over it is
+                            # …but a "stop" / "quit" said over it is. Aven keeps talking while the
+                            # burst is checked: through laptop speakers most bursts are its own echo,
+                            # and freezing the player on each one chopped words out of every reply.
                             if self._interrupt_cb is not None and self.is_speaking.is_set():
                                 burst = over_voice.feed(data, self.reference_level())
-                                if over_voice.burst_started:
-                                    self.pause_audio()       # you started talking: Aven goes quiet at once
                                 if burst:
                                     try:
                                         interrupts.put_nowait(burst)
                                     except queue.Full:
-                                        self.resume_audio()
+                                        pass
                             continue
                         if muted:
                             seg.reset()          # the VAD state was used for the over-voice pieces
@@ -2647,7 +2651,7 @@ class OverVoiceListener:
         self._capture: Optional[List[bytes]] = None
         self._left = 0
         self._cooldown = 0
-        self.burst_started = False      # set on the frame a burst is first detected (to pause Aven)
+        self.burst_started = False      # set on the frame a burst is first detected
 
     def _floor(self, reference: Optional[float]) -> Optional[float]:
         """The level the mic must beat to count as you speaking, or None while still learning."""
